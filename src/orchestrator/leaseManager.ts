@@ -1,9 +1,19 @@
 import path from "node:path";
-import { HARNESS_RUN_DIR_NAME, writeJsonAtomic } from "./hookManager.js";
+import { HARNESS_RUN_DIR_NAME, readJsonSafe, writeJsonAtomic } from "./hookManager.js";
 import { pathsMayOverlap } from "./specValidator.js";
 import type { ActiveLeasesFile, LeaseEntry } from "./types.js";
 
 const DEFAULT_LEASE_TTL_MS = 15 * 60 * 1000;
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
 
 /**
  * Manages canonical path leases persisted atomically to `.agy-run/active-leases.json`
@@ -36,6 +46,22 @@ export class LeaseManager {
     return changed;
   }
 
+  private readAliveForeignLeases(now: number = Date.now()): LeaseEntry[] {
+    const existing = readJsonSafe<ActiveLeasesFile | null>(this.leasesFilePath, null);
+    const foreignLeases: LeaseEntry[] = [];
+    if (!existing || !Array.isArray(existing.leases)) return foreignLeases;
+    for (const l of existing.leases) {
+      const ownerPid = l.runnerPid ?? existing.runnerPid;
+      if (ownerPid === this.runnerPid) continue;
+      if (typeof l.expiresAt === "number" && Number.isFinite(l.expiresAt) && l.expiresAt <= now) {
+        continue;
+      }
+      if (typeof ownerPid === "number" && !isPidAlive(ownerPid)) continue;
+      foreignLeases.push({ ...l, runnerPid: ownerPid });
+    }
+    return foreignLeases;
+  }
+
   /**
    * Acquire all requested paths canonically in one atomic check (deadlock-free).
    * Returns `false` if any active lease overlaps.
@@ -56,9 +82,20 @@ export class LeaseManager {
       (a, b) => a.localeCompare(b, "en")
     );
     const k = this.key(params.runId, params.taskId);
+    const foreignLeases = this.readAliveForeignLeases(now);
 
     for (const [existingKey, existing] of this.leases.entries()) {
       if (existingKey === k) continue;
+      for (const reqPath of canonicalOwned) {
+        for (const heldPath of existing.ownedPaths) {
+          if (pathsMayOverlap(reqPath, heldPath)) {
+            return false;
+          }
+        }
+      }
+    }
+
+    for (const existing of foreignLeases) {
       for (const reqPath of canonicalOwned) {
         for (const heldPath of existing.ownedPaths) {
           if (pathsMayOverlap(reqPath, heldPath)) {
@@ -72,6 +109,7 @@ export class LeaseManager {
       runId: params.runId,
       taskId: params.taskId,
       conversationId: params.conversationId,
+      runnerPid: this.runnerPid,
       ownedPaths: canonicalOwned,
       forbiddenPaths: params.forbiddenPaths ?? [],
       allowedCommandPrefixes: params.allowedCommandPrefixes,
@@ -110,6 +148,18 @@ export class LeaseManager {
         changed = true;
       }
     }
+    if (!changed) {
+      const existing = readJsonSafe<ActiveLeasesFile | null>(this.leasesFilePath, null);
+      if (existing && Array.isArray(existing.leases)) {
+        const now = Date.now();
+        changed = existing.leases.some((l) => {
+          const ownerPid = l.runnerPid ?? existing.runnerPid;
+          if (l.runId === runId && ownerPid === this.runnerPid) return true;
+          if (typeof l.expiresAt === "number" && Number.isFinite(l.expiresAt) && l.expiresAt <= now) return true;
+          return typeof ownerPid === "number" && !isPidAlive(ownerPid);
+        });
+      }
+    }
     if (changed) {
       this.flush();
     }
@@ -122,10 +172,12 @@ export class LeaseManager {
   }
 
   flush(): void {
+    const now = Date.now();
+    const foreignLeases = this.readAliveForeignLeases(now);
     const doc: ActiveLeasesFile = {
       runnerPid: this.runnerPid,
       updatedAt: new Date().toISOString(),
-      leases: Array.from(this.leases.values()),
+      leases: [...foreignLeases, ...Array.from(this.leases.values())],
     };
     writeJsonAtomic(this.leasesFilePath, doc);
   }

@@ -119,6 +119,7 @@ export interface LeaseEntry {
   runId: string;
   taskId: string;
   conversationId?: string;
+  runnerPid?: number;
   ownedPaths: string[];
   forbiddenPaths: string[];
   allowedCommandPrefixes?: string[];
@@ -192,6 +193,7 @@ export interface EscalationItem {
   kind: "rule_violation" | "requirement_conflict" | "open_questions" | "resource_pause" | "user_edit_collision" | "max_rounds";
   title: string;
   message: string;
+  targetPathOrCmd?: string;
   options: string[];
   createdAt: string;
   resolved?: boolean;
@@ -320,6 +322,7 @@ export interface RunState {
   lastError?: string;
   pausedUntil?: string;
   activeElapsedMs?: number;
+  activeSegmentStartedAt?: number;
   createdAt: string;
   updatedAt: string;
 }

@@ -128,32 +128,32 @@ export function evaluateResourceGovernor(
   let zone: ResourceZone = "green";
   if (snapshot.freeDiskC_GB < 10) {
     zone = "red";
-    reasons.push(`Cドライブ空き容量不足 (${snapshot.freeDiskC_GB} GB < 10 GB)`);
+    reasons.push(`Low C: drive free space (${snapshot.freeDiskC_GB} GB < 10 GB)`);
   } else if (snapshot.freeDiskC_GB < 20) {
     zone = "yellow";
-    reasons.push(`Cドライブ空き容量低下 (${snapshot.freeDiskC_GB} GB < 20 GB)`);
+    reasons.push(`C: drive free space running low (${snapshot.freeDiskC_GB} GB < 20 GB)`);
   }
 
   if (snapshot.freeRamGB < 3) {
     zone = "red";
-    reasons.push(`空き RAM 不足 (${snapshot.freeRamGB} GB < 3 GB)`);
-  } else if (snapshot.freeRamGB < 6 && zone === "green") {
-    zone = "yellow";
-    reasons.push(`空き RAM 低下 (${snapshot.freeRamGB} GB < 6 GB)`);
+    reasons.push(`Low free RAM (${snapshot.freeRamGB} GB < 3 GB)`);
+  } else if (snapshot.freeRamGB < 6) {
+    if (zone === "green") zone = "yellow";
+    reasons.push(`Free RAM running low (${snapshot.freeRamGB} GB < 6 GB)`);
   }
 
   if (snapshot.agyCacheMB > 5120) {
     if (zone === "green") zone = "yellow";
-    reasons.push(`agy キャッシュ肥大 (${(snapshot.agyCacheMB / 1024).toFixed(1)} GB > 5 GB)`);
+    reasons.push(`agy cache size is high (${(snapshot.agyCacheMB / 1024).toFixed(1)} GB > 5 GB)`);
   }
 
   if (snapshot.quota5hPct !== null) {
     if (snapshot.quota5hPct < 10) {
       zone = "red";
-      reasons.push(`5h クォータ残量不足 (${snapshot.quota5hPct}% < 10%)`);
-    } else if (snapshot.quota5hPct < 25 && zone === "green") {
-      zone = "yellow";
-      reasons.push(`5h クォータ残量低下 (${snapshot.quota5hPct}% < 25%)`);
+      reasons.push(`Low 5h quota remaining (${snapshot.quota5hPct}% < 10%)`);
+    } else if (snapshot.quota5hPct < 25) {
+      if (zone === "green") zone = "yellow";
+      reasons.push(`5h quota running low (${snapshot.quota5hPct}% < 25%)`);
     }
   }
 
@@ -161,7 +161,7 @@ export function evaluateResourceGovernor(
   const maxWorkers = Math.max(0, rawMax);
 
   if (reasons.length === 0) {
-    reasons.push("リソース正常 (Green)");
+    reasons.push("Resources healthy (Green)");
   }
 
   return {
@@ -188,8 +188,11 @@ export function pruneOldRuns(
   const entries: Array<{ runId: string; dir: string; updatedAt: string; sizeBytes: number; deletable: boolean }> = [];
   for (const dirent of fs.readdirSync(baseDir, { withFileTypes: true })) {
     if (!dirent.isDirectory()) continue;
+    if (dirent.name === "chat-checkpoints") continue;
     const dir = path.join(baseDir, dirent.name);
-    const st = readJsonSafe<RunState | null>(path.join(dir, "state.json"), null);
+    const statePath = path.join(dir, "state.json");
+    if (!fs.existsSync(statePath) && !dirent.name.startsWith("run-")) continue;
+    const st = readJsonSafe<RunState | null>(statePath, null);
     const deletable =
       !st ||
       st.stage === "COMPLETED" ||

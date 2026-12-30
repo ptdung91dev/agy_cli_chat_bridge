@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -74,13 +74,43 @@ export const WORKER_REPORT_JSON_SCHEMA: Record<string, unknown> = {
 };
 
 function isQuotaErrorText(text: string): boolean {
-  const lower = (text || "").toLowerCase();
-  return (
-    lower.includes("429") ||
-    lower.includes("resource_exhausted") ||
-    lower.includes("quota") ||
-    lower.includes("rate limit")
+  return /\b(?:resource_exhausted|quota\s*(?:exceeded|limit|exhausted|reached)|rate\s*limit(?:\s*exceeded)?|too\s+many\s+requests|http\s*429|status(?:\s*code)?\s*[:=]?\s*429|error\s*429)\b/i.test(
+    text || ""
   );
+}
+
+/**
+ * Safely parse a raw JSON object or a fenced ```json ... ``` block returned in plain text
+ * when a CLI exits 0 with --json-schema but omits `structured_output`.
+ */
+export function tryParseJsonFallback(rawResponse: string): Record<string, unknown> | undefined {
+  const trimmed = String(rawResponse || "").trim();
+  if (!trimmed) return undefined;
+
+  const parsePlainObject = (text: string): Record<string, unknown> | undefined => {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // ignore parse failure
+    }
+    return undefined;
+  };
+
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    const direct = parsePlainObject(trimmed);
+    if (direct) return direct;
+  }
+
+  const fenceMatch = trimmed.match(/```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    const fenced = parsePlainObject(fenceMatch[1].trim());
+    if (fenced) return fenced;
+  }
+
+  return undefined;
 }
 
 /**
@@ -89,14 +119,23 @@ function isQuotaErrorText(text: string): boolean {
  * inactivity watchdog, and NDJSON logging to `.agy-run/<runId>/reports/`.
  */
 export class WorkerRunner {
-  private activeProcs = new Map<string, ChildProcessWithoutNullStreams>();
+  private activeProcs = new Map<string, ChildProcess>();
   private exitHookBound = false;
+  private readonly onProcessExit = () => this.killAllSync();
 
   constructor() {
     if (!this.exitHookBound) {
       this.exitHookBound = true;
-      process.once("exit", () => this.killAllSync());
+      process.once("exit", this.onProcessExit);
     }
+  }
+
+  dispose(): void {
+    if (this.exitHookBound) {
+      process.off("exit", this.onProcessExit);
+      this.exitHookBound = false;
+    }
+    this.killAllSync();
   }
 
   async run(options: WorkerInvocationOptions): Promise<WorkerExecutionResult> {
@@ -126,43 +165,55 @@ export class WorkerRunner {
     );
     fs.mkdirSync(reportsDir, { recursive: true });
 
+    const safeTaskId = String(options.taskId || "worker").replace(/[^a-zA-Z0-9._-]/g, "_");
     let schemaFile: string | undefined;
     if (options.jsonSchema) {
-      schemaFile = path.join(reportsDir, `${options.taskId}.schema.json`);
+      schemaFile = path.join(reportsDir, `${safeTaskId}.schema.json`);
       writeJsonAtomic(schemaFile, options.jsonSchema);
       args.push("--json-schema", schemaFile);
     }
 
-    const logFile = path.join(reportsDir, `${options.taskId}.ndjson`);
+    const logFile = path.join(reportsDir, `${safeTaskId}.ndjson`);
     const logStream = fs.createWriteStream(logFile, { flags: "a" });
+    logStream.on("error", () => {
+      // Avoid crashing the extension host on transient log write failures
+    });
     const procKey = `${options.runId}::${options.taskId}`;
 
-    const child = spawn(resolved.command, args, {
-      cwd: options.workspaceRoot,
-      shell: false,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        AGY_HARNESS_RUN: options.runId,
-        AGY_HARNESS_TASK: options.taskId,
-      },
-    });
+    let child: ChildProcess;
+    try {
+      child = spawn(resolved.command, args, {
+        cwd: options.workspaceRoot,
+        shell: false,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          AGY_HARNESS_RUN: options.runId,
+          AGY_HARNESS_TASK: options.taskId,
+        },
+      });
+    } catch (err) {
+      logStream.end();
+      throw err;
+    }
     this.activeProcs.set(procKey, child);
     if (child.pid) {
       options.onPid?.(child.pid);
     }
 
-    const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const rl = readline.createInterface({ input: child.stdout!, crlfDelay: Infinity });
     let stderrBuf = "";
     let rawResponse = "";
     let structuredOutput: unknown;
     let conversationId: string | undefined = options.resumeConversationId;
     let errorMsg: string | undefined;
     let quotaExceeded = false;
+    let resultStatusError = false;
     let timedOut = false;
     let lastActivityAt = Date.now();
     let consecutiveRunErrors = 0;
+    const countedErrorSteps = new Set<string>();
     const usage = {
       inputTokens: 0,
       outputTokens: 0,
@@ -176,6 +227,7 @@ export class WorkerRunner {
     let startedAtMs = Date.now();
     let lastTickAt = Date.now();
     const watchdog = setInterval(() => {
+      if (timedOut) return;
       const now = Date.now();
       const gap = now - lastTickAt;
       lastTickAt = now;
@@ -212,14 +264,35 @@ export class WorkerRunner {
         if (ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object") {
           const su = ev.step_update as Record<string, unknown>;
           if (su.step_type === "tool") {
-            if (su.state === "ERROR" && su.tool_name === "run_command") {
-              consecutiveRunErrors++;
-              if (consecutiveRunErrors >= 6 && !timedOut) {
-                timedOut = true;
-                errorMsg = "Worker stopped after 6 consecutive failed commands (loop guard).";
-                if (child.pid) {
-                  void killProcessTree(child.pid);
+            const isGuardedTool =
+              su.tool_name === "run_command" ||
+              su.tool_name === "write_file" ||
+              su.tool_name === "edit_file";
+            if (isGuardedTool) {
+              const toolInfo =
+                su.tool_info && typeof su.tool_info === "object"
+                  ? (su.tool_info as Record<string, unknown>)
+                  : null;
+              const outputText = typeof toolInfo?.output === "string" ? toolInfo.output : "";
+              const exitedNonZero =
+                su.tool_name === "run_command" &&
+                su.state === "DONE" &&
+                /Command exited with code (?!0\b)-?\d+/i.test(outputText);
+              if (su.state === "ERROR" || exitedNonZero) {
+                const stepKey = su.step_index !== undefined ? String(su.step_index) : "";
+                if (!stepKey || !countedErrorSteps.has(stepKey)) {
+                  if (stepKey) countedErrorSteps.add(stepKey);
+                  consecutiveRunErrors++;
+                  if (consecutiveRunErrors >= 6 && !timedOut) {
+                    timedOut = true;
+                    errorMsg = "Worker stopped after 6 consecutive failed tool calls (loop guard).";
+                    if (child.pid) {
+                      void killProcessTree(child.pid);
+                    }
+                  }
                 }
+              } else if (su.state === "DONE") {
+                consecutiveRunErrors = 0;
               }
             } else if (su.state === "DONE") {
               consecutiveRunErrors = 0;
@@ -247,14 +320,29 @@ export class WorkerRunner {
           }
           if (r.usage && typeof r.usage === "object") {
             const u = r.usage as Record<string, unknown>;
-            usage.inputTokens += Number(u.input_tokens ?? 0);
-            usage.outputTokens += Number(u.output_tokens ?? 0);
-            usage.cachedReadTokens += Number(u.cache_read_tokens ?? 0);
-            usage.thoughtTokens += Number(u.thinking_tokens ?? 0);
-            usage.totalTokens += Number(u.total_tokens ?? 0);
+            const safeNum = (v: unknown): number => {
+              const n = Number(v);
+              return Number.isFinite(n) && n > 0 ? n : 0;
+            };
+            const inTok = safeNum(u.input_tokens);
+            const outTok = safeNum(u.output_tokens);
+            const cacheTok = safeNum(u.cache_read_tokens);
+            const thoughtTok = safeNum(u.thinking_tokens);
+            const totalTok = safeNum(u.total_tokens);
+            usage.inputTokens += inTok;
+            usage.outputTokens += outTok;
+            usage.cachedReadTokens += cacheTok;
+            usage.thoughtTokens += thoughtTok;
+            usage.totalTokens += totalTok > 0 ? totalTok : inTok + outTok + thoughtTok;
           }
-          if (r.status === "ERROR" && !errorMsg) {
-            errorMsg = rawResponse || "Worker returned ERROR status.";
+          if (r.status === "ERROR") {
+            resultStatusError = true;
+            if (!errorMsg) {
+              errorMsg = rawResponse || "Worker returned ERROR status.";
+            }
+            if (isQuotaErrorText(errorMsg || "")) {
+              quotaExceeded = true;
+            }
           }
         }
       } catch {
@@ -262,12 +350,12 @@ export class WorkerRunner {
       }
     });
 
-    child.stderr.on("data", (chunk: Buffer) => {
+    const MAX_STDERR_BYTES = 64 * 1024;
+    child.stderr?.on("data", (chunk: Buffer) => {
       lastActivityAt = Date.now();
-      const text = chunk.toString("utf8");
-      stderrBuf += text;
-      if (isQuotaErrorText(text)) {
-        quotaExceeded = true;
+      stderrBuf += chunk.toString("utf8");
+      if (stderrBuf.length > MAX_STDERR_BYTES) {
+        stderrBuf = stderrBuf.slice(-MAX_STDERR_BYTES);
       }
     });
 
@@ -288,8 +376,21 @@ export class WorkerRunner {
 
     if (!errorMsg && exitCode !== 0 && !timedOut) {
       errorMsg = stderrBuf.trim().slice(0, 600) || `agy exited with code ${exitCode}`;
-      if (isQuotaErrorText(errorMsg)) {
-        quotaExceeded = true;
+    }
+    if ((exitCode !== 0 || resultStatusError) && (isQuotaErrorText(errorMsg || "") || isQuotaErrorText(stderrBuf))) {
+      quotaExceeded = true;
+    }
+
+    if (
+      options.jsonSchema &&
+      structuredOutput === undefined &&
+      exitCode === 0 &&
+      !resultStatusError &&
+      rawResponse.trim()
+    ) {
+      const fallback = tryParseJsonFallback(rawResponse);
+      if (fallback !== undefined) {
+        structuredOutput = fallback;
       }
     }
 

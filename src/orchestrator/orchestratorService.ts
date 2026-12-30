@@ -34,6 +34,7 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
   private lastFingerprint: ProjectFingerprint | null = null;
   private lastSkillHealth: SkillHealthSignal[] = [];
   private stopPendingRollbackFiles: string[] = [];
+  private stopPendingRollbackRunId: string | null = null;
   private userDirtyPaths = new Set<string>();
   private readonly saveWatcher: vscode.Disposable;
 
@@ -48,9 +49,10 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     this.saveWatcher = vscode.workspace.onDidSaveTextDocument((doc) => {
       const root = this.getWorkspaceRoot();
       if (!root || doc.uri.scheme !== "file") return;
-      const rel = path.relative(root, doc.uri.fsPath).replace(/\\/g, "/");
-      if (rel && !rel.startsWith("..") && !rel.startsWith(".agy-run/")) {
-        this.userDirtyPaths.add(rel);
+      const rel = path.relative(root, doc.uri.fsPath);
+      const normRel = rel.replace(/\\/g, "/");
+      if (normRel && !normRel.startsWith("..") && !path.isAbsolute(rel) && !normRel.startsWith(".agy-run/")) {
+        this.userDirtyPaths.add(normRel);
       }
     });
   }
@@ -80,7 +82,13 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     const root = this.getWorkspaceRoot();
     if (!root) return null;
     if (!this.scheduler || this.schedulerWorkspaceRoot !== root) {
+      this.scheduler?.dispose();
       this.schedulerWorkspaceRoot = root;
+      this.userDirtyPaths.clear();
+      this.stopPendingRollbackFiles = [];
+      this.stopPendingRollbackRunId = null;
+      this.lastFingerprint = null;
+      this.lastSkillHealth = [];
       const cfg = vscode.workspace.getConfiguration("geminiCliChat");
       const models = this.getConfiguredModels();
       this.scheduler = new DagScheduler({
@@ -162,10 +170,18 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
   async setModels(models: { leadModel?: string; workerModel?: string }): Promise<void> {
     const cfg = vscode.workspace.getConfiguration("geminiCliChat");
     if (models.leadModel?.trim()) {
-      await cfg.update("orchestratorReviewerModel", models.leadModel.trim(), vscode.ConfigurationTarget.Global);
+      const value = models.leadModel.trim();
+      await cfg.update("orchestratorReviewerModel", value, vscode.ConfigurationTarget.Global);
+      if (cfg.inspect("orchestratorReviewerModel")?.workspaceValue !== undefined) {
+        await cfg.update("orchestratorReviewerModel", value, vscode.ConfigurationTarget.Workspace);
+      }
     }
     if (models.workerModel?.trim()) {
-      await cfg.update("orchestratorWorkerModel", models.workerModel.trim(), vscode.ConfigurationTarget.Global);
+      const value = models.workerModel.trim();
+      await cfg.update("orchestratorWorkerModel", value, vscode.ConfigurationTarget.Global);
+      if (cfg.inspect("orchestratorWorkerModel")?.workspaceValue !== undefined) {
+        await cfg.update("orchestratorWorkerModel", value, vscode.ConfigurationTarget.Workspace);
+      }
     }
     this.scheduler?.setModels(models);
     this.emitSnapshot();
@@ -199,27 +215,26 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
   async startRun(prompt: string): Promise<RunState | null> {
     const sched = this.getOrCreateScheduler();
     if (!sched || !prompt.trim()) return null;
-    const active = sched.getActiveState();
-    const terminalOrPaused = new Set([
-      "COMPLETED",
-      "STOPPED",
-      "FAILED",
-      "WAITING_USER",
-      "PAUSED_RESOURCE",
-      "PAUSED_QUOTA",
-    ]);
-    if (active && sched.isRunDriving() && !terminalOrPaused.has(active.stage)) {
+    if (sched.isRunDriving()) {
+      const active = sched.getActiveState();
       const loc = this.getLocale();
       throw new Error(
         loc === "vi"
-          ? `Đang có lượt chạy '${active.runId}' (${active.stage}). Hãy bấm Dừng tất cả trước khi tạo lượt mới.`
+          ? `Đang có lượt chạy '${active?.runId ?? ""}' (${active?.stage ?? "running"}). Hãy bấm Dừng tất cả trước khi tạo lượt mới.`
           : loc === "ja"
-          ? `実行中の Run '${active.runId}' (${active.stage}) があります。先に Stop All で停止してください。`
-          : `Run '${active.runId}' is already active (${active.stage}). Stop it before starting a new run.`
+          ? `実行中の Run '${active?.runId ?? ""}' (${active?.stage ?? "running"}) があります。先に Stop All で停止してください。`
+          : `Run '${active?.runId ?? ""}' is already active (${active?.stage ?? "running"}). Stop it before starting a new run.`
       );
     }
     this.userDirtyPaths.clear();
     this.stopPendingRollbackFiles = [];
+    this.stopPendingRollbackRunId = null;
+    const cfg = vscode.workspace.getConfiguration("geminiCliChat");
+    sched.setModels(this.getConfiguredModels());
+    sched.updateConfig({
+      configuredCliPath: cfg.get<string>("cliPath", ""),
+      maxParallelWorkers: cfg.get<number>("maxParallelWorkers", 3),
+    });
     this.syncPolicyToWorkspace();
     this.refreshGovernor();
     const state = await sched.startNewRun(prompt);
@@ -230,26 +245,26 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
   async resumeRun(runId: string): Promise<RunState | null> {
     const sched = this.getOrCreateScheduler();
     if (!sched || !runId.trim()) return null;
-    const active = sched.getActiveState();
-    const terminalOrPaused = new Set([
-      "COMPLETED",
-      "STOPPED",
-      "FAILED",
-      "WAITING_USER",
-      "PAUSED_RESOURCE",
-      "PAUSED_QUOTA",
-    ]);
-    if (active && sched.isRunDriving() && !terminalOrPaused.has(active.stage)) {
+    if (sched.isRunDriving()) {
+      const active = sched.getActiveState();
       const loc = this.getLocale();
       throw new Error(
         loc === "vi"
-          ? `Đang có lượt chạy '${active.runId}' (${active.stage}). Hãy dừng trước khi chạy tiếp.`
+          ? `Đang có lượt chạy '${active?.runId ?? ""}' (${active?.stage ?? "running"}). Hãy dừng trước khi chạy tiếp.`
           : loc === "ja"
-          ? `実行中の Run '${active.runId}' (${active.stage}) があります。先に停止してください。`
-          : `Run '${active.runId}' is already active (${active.stage}). Stop it before resuming.`
+          ? `実行中の Run '${active?.runId ?? ""}' (${active?.stage ?? "running"}) があります。先に停止してください。`
+          : `Run '${active?.runId ?? ""}' is already active (${active?.stage ?? "running"}). Stop it before resuming.`
       );
     }
+    this.userDirtyPaths.clear();
     this.stopPendingRollbackFiles = [];
+    this.stopPendingRollbackRunId = null;
+    const cfg = vscode.workspace.getConfiguration("geminiCliChat");
+    sched.setModels(this.getConfiguredModels());
+    sched.updateConfig({
+      configuredCliPath: cfg.get<string>("cliPath", ""),
+      maxParallelWorkers: cfg.get<number>("maxParallelWorkers", 3),
+    });
     this.syncPolicyToWorkspace();
     this.refreshGovernor();
     const state = await sched.resumeRun(runId);
@@ -262,22 +277,26 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     if (!sched) return { stoppedRunId: null, touchedFiles: [] };
     const res = await sched.stopAll();
     this.stopPendingRollbackFiles = res.touchedFiles;
+    this.stopPendingRollbackRunId = res.touchedFiles.length > 0 ? res.stoppedRunId : null;
     this.emitSnapshot();
     return res;
   }
 
   rollbackRun(runId?: string): { restored: string[]; deleted: string[] } {
     const sched = this.getOrCreateScheduler();
-    const targetId = runId || sched?.getActiveState()?.runId;
+    const targetId = runId || this.stopPendingRollbackRunId || sched?.getActiveState()?.runId;
     if (!sched || !targetId) return { restored: [], deleted: [] };
+    if (sched.isRunDriving()) return { restored: [], deleted: [] };
     const res = sched.rollbackRunTasks(targetId);
     this.stopPendingRollbackFiles = [];
+    this.stopPendingRollbackRunId = null;
     this.emitSnapshot();
     return res;
   }
 
   keepStoppedFiles(): void {
     this.stopPendingRollbackFiles = [];
+    this.stopPendingRollbackRunId = null;
     this.emitSnapshot();
   }
 
@@ -332,10 +351,14 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     const sched = this.getOrCreateScheduler();
     if (!sched || !runId || !relFile) return null;
     const safeRunId = runId.replace(/[^a-zA-Z0-9._-]/g, "");
-    if (!safeRunId || safeRunId !== runId) return null;
+    if (!safeRunId || safeRunId !== runId || runId === "." || runId.includes("..")) return null;
     const runDir = path.resolve(sched.getRunDir(safeRunId));
+    const baseDir = path.resolve(path.dirname(runDir));
+    const relRun = path.relative(baseDir, runDir);
+    if (!relRun || relRun.startsWith("..") || path.isAbsolute(relRun)) return null;
     const candidate = path.resolve(runDir, relFile);
-    if (!candidate.startsWith(runDir + path.sep)) return null;
+    const relFileCheck = path.relative(runDir, candidate);
+    if (!relFileCheck || relFileCheck.startsWith("..") || path.isAbsolute(relFileCheck)) return null;
     return candidate;
   }
 

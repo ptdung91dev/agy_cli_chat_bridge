@@ -19,12 +19,21 @@ function normalizePosix(p: string): string {
     .replace(/\/+$/, "");
 }
 
+const SAFE_TASK_ID_RE = /^[a-zA-Z0-9._-]+$/;
+const SECRET_OWNED_PATH_RE = /(^|[\\/])(\.env(\.|$)|id_rsa|id_ed25519|credentials\.json|.*\.(?:pem|pfx|p12)$)/i;
+const CONTROL_PLANE_PATH_RE = /(^|\/)(?:\.agy-run|\.git)(?:\/|$)/i;
+
 function stripGlobWildcard(p: string): string {
   const norm = normalizePosix(p);
   const idx = norm.search(/[*?]/);
   if (idx === -1) return norm;
+  if (idx === 0) return "";
   const before = norm.slice(0, idx);
-  return before.replace(/\/+$/, "");
+  if (norm[idx - 1] === "/") {
+    return before.replace(/\/+$/, "");
+  }
+  const lastSlash = before.lastIndexOf("/");
+  return lastSlash === -1 ? "" : before.slice(0, lastSlash);
 }
 
 /** Conservative overlap check between two path/glob patterns for single-tree safety. */
@@ -131,8 +140,16 @@ export function validateSpec(spec: RunSpec, workspaceRoot: string): SpecValidati
     }
 
     for (const loc of req.changeLocations) {
-      const cleanRel = stripGlobWildcard(loc.path);
-      if (!cleanRel || cleanRel.startsWith("..") || path.isAbsolute(cleanRel)) {
+      const rawLoc = String(loc.path || "").trim();
+      const normLoc = normalizePosix(rawLoc);
+      const cleanRel = stripGlobWildcard(rawLoc);
+      if (
+        !cleanRel ||
+        cleanRel.startsWith("..") ||
+        /(^|\/)\.\.(\/|$)/.test(normLoc) ||
+        path.isAbsolute(cleanRel) ||
+        /^[a-zA-Z]:/.test(rawLoc)
+      ) {
         issues.push({
           code: "INVALID_LOCATION_PATH",
           message: `changeLocation '${loc.path}' is outside the workspace.`,
@@ -141,6 +158,37 @@ export function validateSpec(spec: RunSpec, workspaceRoot: string): SpecValidati
         continue;
       }
       const abs = path.resolve(workspaceRoot, cleanRel);
+      const relToRoot = path.relative(path.resolve(workspaceRoot), abs);
+      if (relToRoot.startsWith("..") || path.isAbsolute(relToRoot)) {
+        issues.push({
+          code: "INVALID_LOCATION_PATH",
+          message: `changeLocation '${loc.path}' escapes the workspace.`,
+          path: loc.path,
+        });
+        continue;
+      }
+      if (
+        SECRET_OWNED_PATH_RE.test(normalizePosix(loc.path)) ||
+        SECRET_OWNED_PATH_RE.test(normalizePosix(relToRoot))
+      ) {
+        issues.push({
+          code: "FORBIDDEN_LOCATION_PATH",
+          message: `changeLocation '${loc.path}' targets a protected secret file.`,
+          path: loc.path,
+        });
+        continue;
+      }
+      if (
+        CONTROL_PLANE_PATH_RE.test(normalizePosix(loc.path)) ||
+        CONTROL_PLANE_PATH_RE.test(normalizePosix(relToRoot))
+      ) {
+        issues.push({
+          code: "FORBIDDEN_LOCATION_PATH",
+          message: `changeLocation '${loc.path}' targets a protected control-plane directory (.agy-run/ or .git/).`,
+          path: loc.path,
+        });
+        continue;
+      }
       if (loc.kind === "modify" || loc.kind === "delete") {
         if (!fs.existsSync(abs)) {
           issues.push({
@@ -153,8 +201,8 @@ export function validateSpec(spec: RunSpec, workspaceRoot: string): SpecValidati
         const parent = path.dirname(abs);
         if (!fs.existsSync(parent)) {
           // Allow deep nested creation only if inside workspace root
-          const relToRoot = path.relative(path.resolve(workspaceRoot), parent);
-          if (relToRoot.startsWith("..") || path.isAbsolute(relToRoot)) {
+          const parentRel = path.relative(path.resolve(workspaceRoot), parent);
+          if (parentRel.startsWith("..") || path.isAbsolute(parentRel)) {
             issues.push({
               code: "INVALID_CREATE_PARENT",
               message: `create target parent directory is outside the workspace: '${loc.path}'`,
@@ -162,6 +210,62 @@ export function validateSpec(spec: RunSpec, workspaceRoot: string): SpecValidati
             });
           }
         }
+      }
+    }
+  }
+
+  if (Array.isArray(spec.sharedFiles)) {
+    for (const rawShared of spec.sharedFiles) {
+      const shared = String(rawShared || "").trim();
+      const normShared = normalizePosix(shared);
+      const cleanRel = stripGlobWildcard(shared);
+      if (
+        !shared ||
+        !normShared ||
+        normShared === "." ||
+        normShared.startsWith("..") ||
+        /(^|\/)\.\.(\/|$)/.test(normShared) ||
+        path.isAbsolute(shared) ||
+        /^[a-zA-Z]:/.test(shared) ||
+        shared.startsWith("\\\\")
+      ) {
+        issues.push({
+          code: "INVALID_SHARED_FILE",
+          message: `sharedFile '${rawShared}' is invalid or outside the workspace.`,
+          path: rawShared,
+        });
+        continue;
+      }
+      const absShared = cleanRel ? path.resolve(workspaceRoot, cleanRel) : path.resolve(workspaceRoot);
+      const relShared = path.relative(path.resolve(workspaceRoot), absShared);
+      if (relShared.startsWith("..") || path.isAbsolute(relShared)) {
+        issues.push({
+          code: "INVALID_SHARED_FILE",
+          message: `sharedFile '${rawShared}' escapes the workspace.`,
+          path: rawShared,
+        });
+        continue;
+      }
+      if (
+        SECRET_OWNED_PATH_RE.test(normShared) ||
+        SECRET_OWNED_PATH_RE.test(normalizePosix(relShared))
+      ) {
+        issues.push({
+          code: "FORBIDDEN_SHARED_FILE",
+          message: `sharedFile '${rawShared}' targets a protected secret file.`,
+          path: rawShared,
+        });
+        continue;
+      }
+      if (
+        CONTROL_PLANE_PATH_RE.test(normShared) ||
+        CONTROL_PLANE_PATH_RE.test(normalizePosix(relShared))
+      ) {
+        issues.push({
+          code: "FORBIDDEN_SHARED_FILE",
+          message: `sharedFile '${rawShared}' targets a protected control-plane directory (.agy-run/ or .git/).`,
+          path: rawShared,
+        });
       }
     }
   }
@@ -192,8 +296,8 @@ export function validateAndScheduleDag(spec: RunSpec, dag: TaskDag): DagSchedule
   }
 
   for (const task of dag.tasks) {
-    if (!task.id || taskMap.has(task.id)) {
-      issues.push({ code: "INVALID_TASK_ID", message: `Duplicate or empty task ID: '${task.id}'` });
+    if (!task.id || !SAFE_TASK_ID_RE.test(task.id) || task.id.includes("..") || taskMap.has(task.id)) {
+      issues.push({ code: "INVALID_TASK_ID", message: `Invalid or duplicate task ID: '${task.id}'` });
       continue;
     }
     taskMap.set(task.id, task);
@@ -202,18 +306,61 @@ export function validateAndScheduleDag(spec: RunSpec, dag: TaskDag): DagSchedule
         code: "MISSING_OWNED_PATHS",
         message: `Task '${task.id}' is missing ownedPaths.`,
       });
+      continue;
+    }
+    for (const rawOwned of task.ownedPaths) {
+      const owned = String(rawOwned || "").trim();
+      if (!owned) {
+        issues.push({
+          code: "INVALID_OWNED_PATH",
+          message: `Task '${task.id}' contains an empty ownedPath entry.`,
+        });
+        continue;
+      }
+      const norm = normalizePosix(owned);
+      if (
+        !norm ||
+        norm === "." ||
+        norm.startsWith("..") ||
+        /(^|\/)\.\.(\/|$)/.test(norm) ||
+        path.isAbsolute(owned) ||
+        /^[a-zA-Z]:/.test(owned) ||
+        owned.startsWith("\\\\")
+      ) {
+        issues.push({
+          code: "INVALID_OWNED_PATH",
+          message: `Task '${task.id}' ownedPath '${rawOwned}' is outside the workspace.`,
+          path: rawOwned,
+        });
+        continue;
+      }
+      if (SECRET_OWNED_PATH_RE.test(norm)) {
+        issues.push({
+          code: "FORBIDDEN_OWNED_PATH",
+          message: `Task '${task.id}' ownedPath '${rawOwned}' targets a protected secret file.`,
+          path: rawOwned,
+        });
+        continue;
+      }
+      if (CONTROL_PLANE_PATH_RE.test(norm)) {
+        issues.push({
+          code: "FORBIDDEN_OWNED_PATH",
+          message: `Task '${task.id}' ownedPath '${rawOwned}' targets a protected control-plane directory (.agy-run/ or .git/).`,
+          path: rawOwned,
+        });
+      }
     }
   }
 
   // Bidirectional traceability: Requirement <-> Task
   const reqIds = new Set(spec.requirements.map((r) => r.id));
   const coveredReqIds = new Set<string>();
-  for (const task of dag.tasks) {
+  for (const task of taskMap.values()) {
     if (!Array.isArray(task.requirementIds) || task.requirementIds.length === 0) {
       if (task.role !== "contract" && task.role !== "integrate") {
         issues.push({
           code: "UNTRACED_TASK",
-          message: `Task '${task.id}' がいずれの requirement にも紐付いていません（scope creep 防止）。`,
+          message: `Task '${task.id}' is not linked to any requirement (scope creep guard).`,
         });
       }
       continue;
@@ -222,7 +369,7 @@ export function validateAndScheduleDag(spec: RunSpec, dag: TaskDag): DagSchedule
       if (!reqIds.has(rid)) {
         issues.push({
           code: "UNKNOWN_REQ_REF",
-          message: `Task '${task.id}' が未知の requirement '${rid}' を参照しています。`,
+          message: `Task '${task.id}' references unknown requirement '${rid}'.`,
         });
       } else {
         coveredReqIds.add(rid);
@@ -234,7 +381,7 @@ export function validateAndScheduleDag(spec: RunSpec, dag: TaskDag): DagSchedule
     if (req.priority === "must" && !coveredReqIds.has(req.id)) {
       issues.push({
         code: "UNCOVERED_REQUIREMENT",
-        message: `必須 requirement '${req.id}' を担当する task がありません。`,
+        message: `Required 'must' requirement '${req.id}' has no assigned task.`,
       });
     }
   }
@@ -242,16 +389,17 @@ export function validateAndScheduleDag(spec: RunSpec, dag: TaskDag): DagSchedule
   // Check unknown dependencies and cycles (Kahn topological sort)
   const inDegree = new Map<string, number>();
   const dependents = new Map<string, string[]>();
-  for (const task of dag.tasks) {
+  for (const task of taskMap.values()) {
     inDegree.set(task.id, 0);
     dependents.set(task.id, []);
   }
-  for (const task of dag.tasks) {
-    for (const dep of task.dependsOn || []) {
+  for (const task of taskMap.values()) {
+    const uniqueDeps = Array.from(new Set(task.dependsOn || []));
+    for (const dep of uniqueDeps) {
       if (!taskMap.has(dep)) {
         issues.push({
           code: "UNKNOWN_DEPENDENCY",
-          message: `Task '${task.id}' が存在しない依存 '${dep}' を参照しています。`,
+          message: `Task '${task.id}' references missing dependency '${dep}'.`,
         });
         continue;
       }
@@ -272,7 +420,7 @@ export function validateAndScheduleDag(spec: RunSpec, dag: TaskDag): DagSchedule
     if (readyIds.length === 0) {
       issues.push({
         code: "CYCLE_DETECTED",
-        message: `DAG に循環依存があります: ${Array.from(remaining).join(", ")}`,
+        message: `Cycle detected in DAG: ${Array.from(remaining).join(", ")}`,
       });
       break;
     }
@@ -329,9 +477,15 @@ export function filterFindingsWithEvidence(
       continue;
     }
     if (f.file && f.file.trim()) {
-      const rel = stripGlobWildcard(f.file);
+      const cleanedFile = f.file.trim().replace(/:\d+(?::\d+)?$/, "");
+      const rel = stripGlobWildcard(cleanedFile);
+      if (!rel || rel === ".") {
+        dropped.push(f);
+        continue;
+      }
       const abs = path.resolve(workspaceRoot, rel);
-      const inside = !path.relative(path.resolve(workspaceRoot), abs).startsWith("..");
+      const relToRoot = path.relative(path.resolve(workspaceRoot), abs);
+      const inside = !relToRoot.startsWith("..") && !path.isAbsolute(relToRoot);
       if (!inside || !fs.existsSync(abs)) {
         dropped.push(f);
         continue;

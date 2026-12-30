@@ -67,7 +67,7 @@ export function inspectSkillHealth(
       signals.push({
         skillName: name,
         status: "missing",
-        reasons: ["スキルファイルがまだ作成されていません。"],
+        reasons: ["Skill file has not been created yet."],
         brokenPaths: [],
       });
       continue;
@@ -79,7 +79,7 @@ export function inspectSkillHealth(
     const brokenPaths: string[] = [];
 
     if (parsed.extras["stack-fingerprint"] && parsed.extras["stack-fingerprint"] !== fingerprint.stackFingerprintHash) {
-      reasons.push("stackFingerprintHash が変更されました（依存関係・構成が更新済み）。");
+      reasons.push("stackFingerprintHash changed (dependencies or configuration updated).");
     }
 
     for (const ref of extractReferencedPaths(parsed.body)) {
@@ -88,15 +88,15 @@ export function inspectSkillHealth(
       }
     }
     if (brokenPaths.length > 0) {
-      reasons.push(`参照中のサンプルファイルが見つかりません: ${brokenPaths.join(", ")}`);
+      reasons.push(`Referenced sample file(s) not found: ${brokenPaths.join(", ")}`);
     }
 
     if ((options.repeatedFailures ?? 0) >= 2) {
-      reasons.push(`直近で同種エラーが ${options.repeatedFailures} 回発生しています。`);
+      reasons.push(`Similar errors occurred ${options.repeatedFailures} times recently.`);
     }
 
     if (overBudget) {
-      reasons.push(`スキル合計サイズが予算超過気味です (${Math.round(totalBytes / 1024)} KB)。`);
+      reasons.push(`Total skill size is over budget (${Math.round(totalBytes / 1024)} KB).`);
     }
 
     let status: SkillHealthSignal["status"] = "ok";
@@ -142,7 +142,7 @@ export function applyManagedSkillUpdate(
     return {
       action: "rejected",
       targetPath: filePath,
-      reason: `存在しない参照パスが含まれています: ${brokenRefs.join(", ")}`,
+      reason: `Referenced path(s) do not exist: ${brokenRefs.join(", ")}`,
     };
   }
 
@@ -157,7 +157,7 @@ export function applyManagedSkillUpdate(
       return {
         action: "proposed",
         targetPath: proposedPath,
-        reason: "ユーザー作成スキルのため上書きせず提案ファイルを出力しました。",
+        reason: "User-authored skill preserved; wrote proposed update file instead.",
       };
     }
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -221,7 +221,7 @@ export function bootstrapDefaultStackSkills(
       "",
       rules,
       "",
-      "## 参考サンプルファイル",
+      "## Reference Sample Files",
       sampleLines,
       "",
     ].join("\n");
@@ -235,7 +235,7 @@ export function bootstrapDefaultStackSkills(
     {
       name: "stack-backend",
       desc: `Backend service conventions for ${stackLabel}.`,
-      rules: "- Isolate I/O and process spawning in dedicated service modules.\n- Handle errors explicitly with try/catch and resource cleanup.\n- Never run Prisma commands or destructive SQL.",
+      rules: "- Isolate I/O and process spawning in dedicated service modules.\n- Handle errors explicitly with try/catch and resource cleanup.\n- Follow the active DB access policy: in read-only mode, non-mutating commands like `prisma generate/validate/format` and `SELECT` are allowed, while DB mutations and destructive SQL are blocked unless Allow Edit is enabled.",
     },
     {
       name: "stack-api",

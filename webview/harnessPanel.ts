@@ -95,15 +95,29 @@ function getRoleLabelKey(role: HarnessAgentNode["role"]): UiMessageKey {
   }
 }
 
-function formatDuration(startIso?: string, endIso?: string): string {
-  if (!startIso) return "";
-  const end = endIso ? Date.parse(endIso) : Date.now();
-  const ms = Math.max(0, end - Date.parse(startIso));
-  const totalSec = Math.floor(ms / 1000);
+function formatElapsedMs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
   if (totalSec < 60) return `${totalSec}s`;
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
   return `${mins}m${String(secs).padStart(2, "0")}s`;
+}
+
+function formatDuration(startIso?: string, endIso?: string): string {
+  if (!startIso) return "";
+  const end = endIso ? Date.parse(endIso) : Date.now();
+  return formatElapsedMs(end - Date.parse(startIso));
+}
+
+function computeRunElapsedMs(run: RunState, running: boolean): number {
+  if (!running && typeof run.activeElapsedMs === "number" && run.activeElapsedMs > 0) {
+    return run.activeElapsedMs;
+  }
+  if (running && typeof run.activeSegmentStartedAt === "number") {
+    return (run.activeElapsedMs ?? 0) + Math.max(0, Date.now() - run.activeSegmentStartedAt);
+  }
+  const end = running ? Date.now() : Date.parse(run.updatedAt);
+  return Math.max(0, end - Date.parse(run.createdAt));
 }
 
 function formatShortTokens(tokens: number): string {
@@ -393,7 +407,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         }
         const elapsedEl = cardEl?.querySelector<HTMLElement>("[data-h-elapsed]");
         if (elapsedEl) {
-          elapsedEl.textContent = `${formatDuration(activeRun.createdAt)} · ${formatShortTokens(activeRun.usage.totalTokens)}`;
+          elapsedEl.textContent = `${formatElapsedMs(computeRunElapsedMs(activeRun, true))} · ${formatShortTokens(activeRun.usage.totalTokens)}`;
         }
         cardEl?.querySelectorAll<HTMLElement>("[data-h-agent-elapsed]").forEach((el) => {
           const agentId = el.dataset.hAgentElapsed;
@@ -429,8 +443,13 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     if (W <= 0 || H <= 0) return;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
+    const safeCssEscape = (value: string): string =>
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(value)
+        : value.replace(/["\\]/g, "\\$&");
+
     const rectOf = (id: string) => {
-      const el = stage.querySelector<HTMLElement>(`[data-h-node="${CSS.escape(id)}"]`);
+      const el = stage.querySelector<HTMLElement>(`[data-h-node="${safeCssEscape(id)}"]`);
       if (!el) return null;
       const r = el.getBoundingClientRect();
       return {
@@ -590,7 +609,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         : st === "failed"
         ? SVG.cross
         : SVG.circle;
-    const durText = `${formatDuration(run.createdAt, running ? undefined : run.updatedAt)} · ${formatShortTokens(run.usage.totalTokens)}`;
+    const durLabel = formatElapsedMs(computeRunElapsedMs(run, running));
+    const durText = `${durLabel} · ${formatShortTokens(run.usage.totalTokens)}`;
     const tagText = locale === "vi" ? "TỔNG" : locale === "ja" ? "統括" : "LEAD";
 
     return `
@@ -707,7 +727,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           <span class="h-insp-meta" title="${escapeHtml(metaParts.join(" · "))}">${escapeHtml(metaParts.join(" · "))}</span>
           <div class="h-insp-btns">
             <button type="button" class="h-insp-btn" data-h-open-console="${escapeHtml(logFilterKey)}">${escapeHtml(t(locale, "harnessOpenConsoleBtn"))}</button>
-            ${!effectiveLead ? `<button type="button" class="h-insp-btn" data-h-open-file="reports/${escapeHtml(selAgent.id)}.ndjson" data-h-run-id="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessViewLogBtn"))}</button>` : ""}
+            ${!effectiveLead ? `<button type="button" class="h-insp-btn" data-h-open-file="reports/${escapeHtml(selAgent.id.replace(/[^a-zA-Z0-9._-]/g, "_"))}.ndjson" data-h-run-id="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessViewLogBtn"))}</button>` : ""}
             ${!effectiveLead && selAgent.status === "running" && running ? `<button type="button" class="h-insp-btn is-danger" data-h-stop-worker="${escapeHtml(selAgent.id)}" data-h-run-id="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessStopWorkerBtn"))}</button>` : ""}
           </div>
         </div>
@@ -885,7 +905,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           b.addEventListener("click", () => deps.post({ type: "orchestratorKeepStoppedFiles" }))
         );
         dockSlot.querySelectorAll<HTMLButtonElement>("[data-h-action='rollback']").forEach((b) =>
-          b.addEventListener("click", () => deps.post({ type: "orchestratorRollbackRun", runId: run?.runId }))
+          b.addEventListener("click", () => deps.post({ type: "orchestratorRollbackRun" }))
         );
         dockSlot.querySelectorAll<HTMLButtonElement>("[data-h-esc-id]").forEach((b) =>
           b.addEventListener("click", () => {

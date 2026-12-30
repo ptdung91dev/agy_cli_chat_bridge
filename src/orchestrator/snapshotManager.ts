@@ -64,8 +64,13 @@ export interface FileHashEntry {
 
 export type WorkspaceManifest = Record<string, FileHashEntry>;
 
+const MAX_HASH_FILE_BYTES = 10 * 1024 * 1024;
+
 function hashFile(filePath: string): FileHashEntry {
   const stat = fs.statSync(filePath);
+  if (stat.size > MAX_HASH_FILE_BYTES) {
+    return { size: stat.size, sha256: `stat:${stat.size}:${Math.trunc(stat.mtimeMs)}` };
+  }
   const buf = fs.readFileSync(filePath);
   const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
   return { size: stat.size, sha256 };
@@ -125,6 +130,11 @@ export function diffManifests(before: WorkspaceManifest, after: WorkspaceManifes
  * Tier 1 (immediately after a single task): check ONLY `unleasedPaths` so sibling
  * workers editing their own leased paths never trigger false positives.
  */
+function normKey(relPath: string): string {
+  const n = normalizePosix(relPath);
+  return process.platform === "win32" ? n.toLowerCase() : n;
+}
+
 export function auditUnleasedPaths(
   before: WorkspaceManifest,
   after: WorkspaceManifest,
@@ -132,10 +142,11 @@ export function auditUnleasedPaths(
   userDirtyPaths: Set<string> = new Set()
 ): { violations: string[]; changed: string[] } {
   const changed = diffManifests(before, after);
+  const dirtyKeys = new Set(Array.from(userDirtyPaths).map((p) => normKey(p)));
   const violations = changed.filter(
     (rel) =>
       !matchesAnyPathPattern(rel, activeWaveOwnedPaths) &&
-      !userDirtyPaths.has(normalizePosix(rel))
+      !dirtyKeys.has(normKey(rel))
   );
   return { violations, changed };
 }
@@ -162,7 +173,8 @@ interface SnapshotIndex {
 }
 
 function getSnapshotDir(workspaceRoot: string, runId: string, taskId: string): string {
-  return path.join(workspaceRoot, HARNESS_RUN_DIR_NAME, runId, "snapshots", taskId);
+  const safeTaskId = String(taskId || "task").replace(/[^a-zA-Z0-9._-]/g, "_");
+  return path.join(workspaceRoot, HARNESS_RUN_DIR_NAME, runId, "snapshots", safeTaskId);
 }
 
 /** Save pre-image backups of every existing file matching `ownedPaths` for git-less rollback. */
@@ -170,25 +182,83 @@ export function capturePreImage(
   workspaceRoot: string,
   runId: string,
   taskId: string,
-  ownedPaths: string[]
+  ownedPaths: string[],
+  existingManifest?: WorkspaceManifest,
+  options?: { preserveExisting?: boolean }
 ): SnapshotIndex {
   const snapDir = getSnapshotDir(workspaceRoot, runId, taskId);
+  const indexPath = path.join(snapDir, "index.json");
   const filesDir = path.join(snapDir, "files");
+  if (options?.preserveExisting) {
+    const existing = readJsonSafe<SnapshotIndex | null>(indexPath, null);
+    if (existing) {
+      if (existing.ownedPaths.includes("**")) {
+        return existing;
+      }
+      const existingOwnedSet = new Set(existing.ownedPaths.map((p) => normKey(p)));
+      const newPaths = ownedPaths.filter(
+        (p) =>
+          p &&
+          !existingOwnedSet.has(normKey(p)) &&
+          !matchesAnyPathPattern(p, existing.ownedPaths)
+      );
+      if (newPaths.length === 0) {
+        return existing;
+      }
+      const fullManifest = existingManifest ?? captureWorkspaceManifest(workspaceRoot);
+      const existingFilesSet = new Set(existing.existingFiles.map((p) => normKey(p)));
+      const isWorkspaceWide = newPaths.includes("**");
+      const maxSoloFileBytes = 5 * 1024 * 1024;
+      for (const [rel, entry] of Object.entries(fullManifest)) {
+        if (existingFilesSet.has(normKey(rel))) continue;
+        if (matchesAnyPathPattern(rel, newPaths)) {
+          existing.existingFiles.push(rel);
+          existingFilesSet.add(normKey(rel));
+          if (isWorkspaceWide && entry.size > maxSoloFileBytes) {
+            continue;
+          }
+          const src = path.join(workspaceRoot, rel);
+          const dst = path.join(filesDir, rel);
+          try {
+            fs.mkdirSync(path.dirname(dst), { recursive: true });
+            fs.copyFileSync(src, dst);
+            existing.manifestBefore[rel] = entry;
+          } catch {
+            // File vanished or transiently locked; keep in existingFiles so rollback won't delete it
+          }
+        }
+      }
+      existing.ownedPaths = Array.from(new Set([...existing.ownedPaths, ...newPaths]));
+      existing.existingFiles.sort();
+      writeJsonAtomic(indexPath, existing);
+      return existing;
+    }
+  }
   fs.rmSync(snapDir, { recursive: true, force: true });
   fs.mkdirSync(filesDir, { recursive: true });
 
-  const fullManifest = captureWorkspaceManifest(workspaceRoot);
+  const fullManifest = existingManifest ?? captureWorkspaceManifest(workspaceRoot);
   const matched: string[] = [];
   const manifestBefore: WorkspaceManifest = {};
+  const isWorkspaceWide = ownedPaths.includes("**");
+  const maxSoloFileBytes = 5 * 1024 * 1024;
 
   for (const [rel, entry] of Object.entries(fullManifest)) {
     if (matchesAnyPathPattern(rel, ownedPaths)) {
+      // Always record pre-existing files so rollbackTask never deletes large files
       matched.push(rel);
-      manifestBefore[rel] = entry;
+      if (isWorkspaceWide && entry.size > maxSoloFileBytes) {
+        continue;
+      }
       const src = path.join(workspaceRoot, rel);
       const dst = path.join(filesDir, rel);
-      fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.copyFileSync(src, dst);
+      try {
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(src, dst);
+        manifestBefore[rel] = entry;
+      } catch {
+        // File vanished or transiently locked during snapshot; keep in matched so rollback won't delete it
+      }
     }
   }
 
@@ -210,7 +280,8 @@ export function capturePreImage(
 export function rollbackTask(
   workspaceRoot: string,
   runId: string,
-  taskId: string
+  taskId: string,
+  excludePaths?: Set<string>
 ): { restored: string[]; deleted: string[] } {
   const snapDir = getSnapshotDir(workspaceRoot, runId, taskId);
   const indexPath = path.join(snapDir, "index.json");
@@ -222,8 +293,16 @@ export function rollbackTask(
   const filesDir = path.join(snapDir, "files");
   const restored: string[] = [];
   const deleted: string[] = [];
+  const excludeKeys = new Set(Array.from(excludePaths || []).map((p) => normKey(p)));
+  const currentManifest = captureWorkspaceManifest(workspaceRoot);
 
   for (const rel of index.existingFiles) {
+    if (excludeKeys.has(normKey(rel))) continue;
+    const cur = currentManifest[rel];
+    const prev = index.manifestBefore[rel];
+    if (cur && prev && cur.size === prev.size && cur.sha256 === prev.sha256) {
+      continue;
+    }
     const src = path.join(filesDir, rel);
     const dst = path.join(workspaceRoot, rel);
     if (fs.existsSync(src)) {
@@ -233,10 +312,10 @@ export function rollbackTask(
     }
   }
 
-  const currentManifest = captureWorkspaceManifest(workspaceRoot);
-  const existedSet = new Set(index.existingFiles);
+  const existedSet = new Set(index.existingFiles.map((p) => normKey(p)));
   for (const rel of Object.keys(currentManifest)) {
-    if (matchesAnyPathPattern(rel, index.ownedPaths) && !existedSet.has(rel)) {
+    if (excludeKeys.has(normKey(rel))) continue;
+    if (matchesAnyPathPattern(rel, index.ownedPaths) && !existedSet.has(normKey(rel))) {
       const target = path.join(workspaceRoot, rel);
       if (fs.existsSync(target)) {
         fs.rmSync(target, { force: true });

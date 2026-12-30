@@ -130,16 +130,169 @@ describe("specValidator & DAG scheduling", () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ev-"));
     try {
       fs.writeFileSync(path.join(ws, "real.ts"), "const x = 1;\n", "utf8");
+      const outsidePath = path.resolve(ws, "..", "outside.ts");
+      const crossDrivePath = process.platform === "win32" ? "D:\\Windows\\System32\\drivers\\etc\\hosts" : "/etc/hosts";
       const { kept, dropped } = filterFindingsWithEvidence(
         [
           { id: "1", lens: "logic", severity: "major", file: "real.ts", evidence: "line 1", message: "m", fix: "f" },
           { id: "2", lens: "logic", severity: "major", file: "ghost.ts", evidence: "line 1", message: "m", fix: "f" },
           { id: "3", lens: "logic", severity: "major", file: "real.ts", evidence: "", message: "m", fix: "f" },
+          { id: "4", lens: "logic", severity: "major", file: outsidePath, evidence: "line 1", message: "m", fix: "f" },
+          { id: "5", lens: "logic", severity: "major", file: crossDrivePath, evidence: "line 1", message: "m", fix: "f" },
         ],
         ws
       );
       assert.equal(kept.length, 1);
-      assert.equal(dropped.length, 2);
+      assert.equal(dropped.length, 4);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("handles glob prefixes conservatively and rejects unsafe task IDs, path traversal, and secret ownedPaths", async () => {
+    const { pathsMayOverlap, validateSpec, validateAndScheduleDag } = await loadBundledModule(
+      "src/orchestrator/specValidator.ts"
+    );
+    assert.equal(pathsMayOverlap("src/foo*.ts", "src/foo.ts"), true);
+    assert.equal(pathsMayOverlap("src/a*.ts", "src/ab.ts"), true);
+    assert.equal(pathsMayOverlap("src/a/*.ts", "src/b/*.ts"), false);
+
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-spec-sec-"));
+    try {
+      const travSpec = {
+        runId: "r1",
+        version: 1,
+        originalRequest: "x",
+        interpretation: "x",
+        goals: [],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [
+          {
+            id: "R1",
+            text: "escape",
+            priority: "must",
+            changeLocations: [
+              { path: "src/../../outside.ts", kind: "modify" },
+              { path: "src/../../outside2.ts", kind: "delete" },
+              { path: "C:drive-rel.ts", kind: "modify" },
+              { path: "src/../*.ts", kind: "delete" },
+              { path: ".env", kind: "modify" },
+              { path: ".agy-run/state.json", kind: "modify" },
+              { path: ".git/config", kind: "modify" },
+              { path: "id_ed25519", kind: "modify" },
+            ],
+            acceptance: [{ id: "A1", how: "static", check: "src/a.ts", expect: "exists" }],
+          },
+        ],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+      };
+      const specIssues = validateSpec(travSpec, ws);
+      assert.equal(
+        specIssues.filter((i) => i.code === "INVALID_LOCATION_PATH").length,
+        4,
+        "modify, delete, drive-relative, and inner-traversal glob paths must reject workspace-escaping paths"
+      );
+      assert.equal(
+        specIssues.filter((i) => i.code === "FORBIDDEN_LOCATION_PATH").length,
+        4,
+        "validateSpec must reject secrets and control-plane directories (.agy-run/, .git/)"
+      );
+
+      const badDag = {
+        runId: "r1",
+        tasks: [
+          { id: "../bad", title: "Bad ID", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: ["src/a.ts"], forbiddenPaths: [], brief: "" },
+          { id: "t-secret", title: "Secret", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: [".env"], forbiddenPaths: [], brief: "" },
+          { id: "t-key", title: "Key", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: ["id_ed25519"], forbiddenPaths: [], brief: "" },
+          { id: "t-agy", title: "AgyRun", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: [".agy-run/active-leases.json"], forbiddenPaths: [], brief: "" },
+          { id: "t-git", title: "Git", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: [".git/config"], forbiddenPaths: [], brief: "" },
+          { id: "t-out", title: "Outside", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: ["../outside.ts"], forbiddenPaths: [], brief: "" },
+        ],
+      };
+      const dagRes = validateAndScheduleDag(travSpec, badDag);
+      assert.equal(dagRes.valid, false);
+      assert.ok(dagRes.issues.some((i) => i.code === "INVALID_TASK_ID"));
+      assert.equal(
+        dagRes.issues.filter((i) => i.code === "FORBIDDEN_OWNED_PATH").length,
+        4,
+        "validateAndScheduleDag must reject secrets and control-plane directories in ownedPaths"
+      );
+      assert.ok(dagRes.issues.some((i) => i.code === "INVALID_OWNED_PATH"));
+
+      const driveRelDag = {
+        runId: "r1",
+        tasks: [
+          { id: "t-dup", title: "First", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: ["C:foo.ts"], forbiddenPaths: [], brief: "" },
+          { id: "t-dup", title: "Dup", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: ["src/b.ts"], forbiddenPaths: [], brief: "" },
+        ],
+      };
+      const driveRelRes = validateAndScheduleDag(travSpec, driveRelDag);
+      assert.equal(driveRelRes.valid, false);
+      assert.ok(driveRelRes.issues.some((i) => i.code === "INVALID_OWNED_PATH"));
+      assert.ok(driveRelRes.issues.some((i) => i.code === "INVALID_TASK_ID"));
+      assert.equal(
+        driveRelRes.issues.some((i) => i.code === "CYCLE_DETECTED"),
+        false,
+        "duplicate task IDs must not cause false cycle detection"
+      );
+
+      // Reject '.' and '/' in ownedPaths and deduplicate dependsOn
+      const rootOwnedDag = {
+        runId: "r1",
+        tasks: [
+          { id: "t-dot", title: "Dot", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: ["."], forbiddenPaths: [], brief: "" },
+          { id: "t-slash", title: "Slash", role: "worker", requirementIds: ["R1"], dependsOn: ["t-dot", "t-dot"], ownedPaths: ["/"], forbiddenPaths: [], brief: "" },
+        ],
+      };
+      const rootOwnedRes = validateAndScheduleDag(travSpec, rootOwnedDag);
+      assert.equal(rootOwnedRes.valid, false);
+      assert.equal(
+        rootOwnedRes.issues.filter((i) => i.code === "INVALID_OWNED_PATH").length,
+        2,
+        "ownedPaths '.' and '/' must be rejected"
+      );
+
+      // filterFindingsWithEvidence must drop wildcard/root file paths
+      const { filterFindingsWithEvidence } = await loadBundledModule("src/orchestrator/specValidator.ts");
+      const { kept: kWild, dropped: dWild } = filterFindingsWithEvidence(
+        [
+          { id: "w1", lens: "logic", severity: "major", file: "*", evidence: "some evidence", message: "m", fix: "f" },
+          { id: "w2", lens: "logic", severity: "major", file: ".", evidence: "some evidence", message: "m", fix: "f" },
+          { id: "w3", lens: "logic", severity: "major", file: "**", evidence: "some evidence", message: "m", fix: "f" },
+        ],
+        ws
+      );
+      assert.equal(kWild.length, 0);
+      assert.equal(dWild.length, 3);
+
+      // validateSpec must reject unsafe or forbidden sharedFiles
+      const sharedSpec = {
+        ...travSpec,
+        requirements: [
+          {
+            id: "R1",
+            text: "valid",
+            priority: "must",
+            changeLocations: [{ path: "src/ok.ts", kind: "create" }],
+            acceptance: [{ id: "A1", how: "static", check: "src/ok.ts", expect: "exists" }],
+          },
+        ],
+        sharedFiles: ["../escape.ts", ".env", ".agy-run/state.json", ".git/config", "src/common.ts"],
+      };
+      const sharedIssues = validateSpec(sharedSpec, ws);
+      assert.equal(
+        sharedIssues.filter((i) => i.code === "INVALID_SHARED_FILE").length,
+        1,
+        "path-escaping sharedFile must be rejected"
+      );
+      assert.equal(
+        sharedIssues.filter((i) => i.code === "FORBIDDEN_SHARED_FILE").length,
+        3,
+        "secret and control-plane sharedFiles must be rejected"
+      );
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }

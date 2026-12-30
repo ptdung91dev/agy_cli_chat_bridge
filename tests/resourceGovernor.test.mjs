@@ -60,6 +60,17 @@ describe("resourceGovernor (Green / Yellow / Red zones & safe pruning)", () => {
     const redQuota = evaluateResourceGovernor({ ...base, quota5hPct: 5 }, 3, 0.5);
     assert.equal(redQuota.zone, "red");
     assert.equal(redQuota.maxWorkers, 0);
+
+    const multiYellow = evaluateResourceGovernor(
+      { ...base, freeDiskC_GB: 15, freeRamGB: 4.5, quota5hPct: 20 },
+      3,
+      0.5
+    );
+    assert.equal(multiYellow.zone, "yellow");
+    assert.equal(multiYellow.maxWorkers, 1);
+    assert.ok(multiYellow.reasons.some((r) => /disk|C:/i.test(r)));
+    assert.ok(multiYellow.reasons.some((r) => /RAM/i.test(r)));
+    assert.ok(multiYellow.reasons.some((r) => /quota/i.test(r)));
   });
 
   it("pruneOldRuns deletes only completed runs and keeps active runs", async () => {
@@ -78,11 +89,19 @@ describe("resourceGovernor (Green / Yellow / Red zones & safe pruning)", () => {
       mkRun("old-done", "COMPLETED", "2026-01-01T00:00:00Z");
       mkRun("active-run", "G5_EXECUTE", "2026-01-02T00:00:00Z");
       mkRun("new-done", "COMPLETED", "2026-01-03T00:00:00Z");
+      const cpDir = path.join(ws, ".agy-run", "chat-checkpoints", "blobs");
+      fs.mkdirSync(cpDir, { recursive: true });
+      fs.writeFileSync(path.join(cpDir, "abc123"), "checkpoint-blob", "utf8");
+      const miscDir = path.join(ws, ".agy-run", "custom-cache");
+      fs.mkdirSync(miscDir, { recursive: true });
+      fs.writeFileSync(path.join(miscDir, "data.bin"), "keep", "utf8");
 
       const res = pruneOldRuns(ws, 2, 1024 * 1024);
       assert.deepEqual(res.removedRunIds, ["old-done"]);
       assert.equal(fs.existsSync(path.join(ws, ".agy-run", "active-run")), true);
       assert.equal(fs.existsSync(path.join(ws, ".agy-run", "new-done")), true);
+      assert.equal(fs.existsSync(path.join(ws, ".agy-run", "chat-checkpoints")), true);
+      assert.equal(fs.existsSync(miscDir), true);
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }

@@ -463,7 +463,7 @@ describe("Harness inline chat integration & live events", () => {
       assert.equal(hydrated.tasks[2].conversationId, undefined);
       assert.equal(hydrated.tasks[2].lastError, undefined);
       assert.equal(hydrated.escalations[0].resolved, true);
-      assert.equal(hydrated.maxReviewRounds, 3);
+      assert.equal(hydrated.maxReviewRounds, 4);
       assert.ok(fs.existsSync(path.join(runDir, "briefing.md")));
       assert.ok(hydrated.timeline.length >= 2);
     } finally {
