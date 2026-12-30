@@ -8,12 +8,26 @@ import { t, type UiLocale, type UiMessageKey } from "../src/shared/i18n.js";
 import type { WebviewToExtensionMessage } from "../src/shared/types.js";
 import { escapeHtml } from "./markdown.js";
 
+export interface HarnessTopBarState {
+  hasRun: boolean;
+  running: boolean;
+  canContinue: boolean;
+  showBack: boolean;
+  subView: "graph" | "console";
+  govZone: string;
+  govTooltip: string;
+  slotBarsHtml: string;
+  usedSlots: number;
+  maxSlots: number;
+}
+
 export interface HarnessInlineDeps {
   timeline: HTMLElement;
   emptyState: HTMLElement;
   post: (msg: WebviewToExtensionMessage) => void;
   getLocale: () => UiLocale;
   onRunningChange?: (running: boolean) => void;
+  onHeaderStateChange?: (state: HarnessTopBarState) => void;
   scrollToBottom: () => void;
 }
 
@@ -429,6 +443,124 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
   let noticeText = "";
   let noticeLevel: "info" | "warn" | "error" = "info";
   let noticeTimerId: number | null = null;
+  let historySearch = "";
+  let historyDate = "";
+
+  // Close node inspector when clicking blank space outside node boxes within the Team AI view
+  deps.timeline.addEventListener("click", (ev) => {
+    if (!forceShowWhenIdle || !latest?.activeRun || subView !== "graph" || !selectedNodeId) {
+      return;
+    }
+    const target = ev.target as HTMLElement | null;
+    if (!target) return;
+    if (
+      target.closest(
+        "[data-h-node], .h-inspector, .h-prompt-strip, .h-err-bar, .h-inline-notice, .h-dock-bar, button, a, input, textarea, select, summary"
+      )
+    ) {
+      return;
+    }
+    selectedNodeId = null;
+    render();
+  });
+  let lastTopBarState: HarnessTopBarState = {
+    hasRun: false,
+    running: false,
+    canContinue: false,
+    showBack: false,
+    subView: "graph",
+    govZone: "green",
+    govTooltip: "",
+    slotBarsHtml: "",
+    usedSlots: 0,
+    maxSlots: 3,
+  };
+
+  function toLocalDateKey(iso: string): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function getFilteredRecentRuns(runs: OrchestratorDashboardSnapshot["recentRuns"]) {
+    const q = historySearch.trim().toLowerCase();
+    const sorted = [...runs].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+    return sorted.filter((r) => {
+      if (historyDate && toLocalDateKey(r.updatedAt) !== historyDate) {
+        return false;
+      }
+      if (q) {
+        const hay = `${r.originalRequest || ""} ${r.runId || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function buildRecentRowsHtml(locale: UiLocale): string {
+    const allRuns = latest?.recentRuns || [];
+    if (allRuns.length === 0) {
+      return `<div class="h-flat-empty">${escapeHtml(t(locale, "harnessNoActiveRun"))}</div>`;
+    }
+    const filtered = getFilteredRecentRuns(allRuns);
+    if (filtered.length === 0) {
+      return `<div class="hist-empty">${escapeHtml(t(locale, "historyNoMatches"))}</div>`;
+    }
+    const viewBtnLabel = t(locale, "historyViewBtn");
+    const resumeShortLabel = locale === "vi" ? "Làm tiếp" : locale === "ja" ? "再開" : "Resume";
+    return filtered
+      .map((r) => {
+        const st = formatStageBadge(r.stage, locale);
+        const dt = formatShortDate(r.updatedAt, locale);
+        const reqTxt =
+          r.originalRequest?.trim() ||
+          (locale === "vi"
+            ? "(Không có mô tả)"
+            : locale === "ja"
+            ? "(説明なし)"
+            : "(No description)");
+        const actionBtns =
+          r.stage === "COMPLETED"
+            ? `<button type="button" class="h-recent-btn" data-h-view-run="${escapeHtml(r.runId)}">${escapeHtml(viewBtnLabel)}</button>`
+            : `<button type="button" class="h-recent-btn" data-h-view-run="${escapeHtml(r.runId)}">${escapeHtml(viewBtnLabel)}</button><button type="button" class="h-recent-btn is-primary" data-h-resume="${escapeHtml(r.runId)}">▶ ${escapeHtml(resumeShortLabel)}</button>`;
+        return `
+          <div class="h-recent-row">
+            <div class="h-recent-body">
+              <div class="h-recent-req" title="${escapeHtml(reqTxt)}">${escapeHtml(reqTxt)}</div>
+              <div class="h-recent-meta">
+                <span class="h-recent-badge ${st.cls}">${escapeHtml(st.label)}</span>
+                ${dt ? `<span>${escapeHtml(dt)}</span>` : ""}
+                <span class="h-recent-id">#${escapeHtml(r.runId.slice(-6))}</span>
+              </div>
+            </div>
+            <div class="hist-card-actions">${actionBtns}</div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  function bindRecentListEvents(container: HTMLElement): void {
+    container.querySelectorAll<HTMLButtonElement>("[data-h-view-run]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const id = b.dataset.hViewRun;
+        if (id) deps.post({ type: "orchestratorViewRun", runId: id });
+      })
+    );
+    container.querySelectorAll<HTMLButtonElement>("[data-h-resume]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const id = b.dataset.hResume;
+        if (id) deps.post({ type: "orchestratorResumeRun", runId: id });
+      })
+    );
+  }
+
+  function emitTopBarState(next: HarnessTopBarState): void {
+    lastTopBarState = next;
+    deps.onHeaderStateChange?.(next);
+  }
 
   function showNotice(message: string, level: "info" | "warn" | "error" = "info"): void {
     noticeText = message;
@@ -1303,50 +1435,127 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const noticeHtml = noticeText
       ? `<div class="h-inline-notice lv-${escapeHtml(noticeLevel)}"><span>${escapeHtml(noticeText)}</span><button type="button" class="h-notice-close" data-h-dismiss-notice title="${escapeHtml(t(locale, "closeTitle"))}">×</button></div>`
       : "";
-    const recentTitle = locale === "vi" ? "Lịch sử chạy gần đây" : locale === "ja" ? "最近の実行履歴" : "Recent runs";
-    const viewBtnLabel = locale === "vi" ? "Xem" : locale === "ja" ? "表示" : "View";
-    const resumeShortLabel = locale === "vi" ? "Làm tiếp" : locale === "ja" ? "再開" : "Resume";
-    const bodyHtml = !run
-      ? `<div class="h-idle-wrap"><div class="h-flat-empty">${escapeHtml(t(locale, "harnessNoActiveRun"))}</div>${
-          latest && latest.recentRuns.length > 0
-            ? `<div class="h-recent-section">
-                <div class="h-recent-title">${escapeHtml(recentTitle)}</div>
-                <div class="h-recent-list">
-                  ${latest.recentRuns
-                    .slice(0, 6)
-                    .map((r) => {
-                      const st = formatStageBadge(r.stage, locale);
-                      const dt = formatShortDate(r.updatedAt, locale);
-                      const reqTxt =
-                        r.originalRequest?.trim() ||
-                        (locale === "vi"
-                          ? "(Không có mô tả)"
-                          : locale === "ja"
-                          ? "(説明なし)"
-                          : "(No description)");
-                      const actionBtn =
-                        r.stage === "COMPLETED"
-                          ? `<button type="button" class="h-recent-btn" data-h-view-run="${escapeHtml(r.runId)}">${escapeHtml(viewBtnLabel)}</button>`
-                          : `<button type="button" class="h-recent-btn is-primary" data-h-resume="${escapeHtml(r.runId)}">▶ ${escapeHtml(resumeShortLabel)}</button>`;
-                      return `
-                        <div class="h-recent-row">
-                          <div class="h-recent-body">
-                            <div class="h-recent-req" title="${escapeHtml(reqTxt)}">${escapeHtml(reqTxt)}</div>
-                            <div class="h-recent-meta">
-                              <span class="h-recent-badge ${st.cls}">${escapeHtml(st.label)}</span>
-                              ${dt ? `<span>${escapeHtml(dt)}</span>` : ""}
-                              <span class="h-recent-id">#${escapeHtml(r.runId.slice(-6))}</span>
-                            </div>
-                          </div>
-                          ${actionBtn}
-                        </div>`;
-                    })
-                    .join("")}
-                </div>
-              </div>`
-            : ""
-        }</div>`
-      : `
+    const recentTitle = t(locale, "harnessRecentRunsTitle");
+    const hasFilter = Boolean(historySearch.trim() || historyDate);
+    const totalRuns = latest?.recentRuns.length ?? 0;
+
+    emitTopBarState({
+      hasRun: Boolean(run),
+      running,
+      canContinue,
+      showBack: Boolean(run) && !running,
+      subView,
+      govZone,
+      govTooltip,
+      slotBarsHtml: slotBars,
+      usedSlots,
+      maxSlots,
+    });
+
+    if (!run) {
+      // Reuse persistent filter bar DOM so typing in search/date inputs never loses focus
+      let idleWrap = host.querySelector<HTMLElement>("[data-h-idle-shell]");
+      if (!idleWrap) {
+        host.innerHTML = `
+          <div data-h-notice-slot></div>
+          <div class="h-idle-wrap" data-h-idle-shell>
+            <div class="hist-head">
+              <span class="hist-title" data-h-recent-title>${escapeHtml(recentTitle)}</span>
+              <span class="hist-count" data-h-recent-count>0</span>
+            </div>
+            <div class="hist-filter-bar" data-h-hist-filter>
+              <input type="search" class="hist-search-input" data-h-hist-search placeholder="${escapeHtml(t(locale, "teamHistorySearchPlaceholder"))}" value="${escapeHtml(historySearch)}" />
+              <input type="date" class="hist-date-input" data-h-hist-date title="${escapeHtml(t(locale, "historyDateFilterTitle"))}" value="${escapeHtml(historyDate)}" />
+              <button type="button" class="hist-clear-btn${hasFilter ? "" : " hidden"}" data-h-hist-clear title="${escapeHtml(t(locale, "historyClearFilterTitle"))}">×</button>
+            </div>
+            <div class="h-recent-list" data-h-recent-list></div>
+          </div>
+        `;
+        idleWrap = host.querySelector<HTMLElement>("[data-h-idle-shell]");
+        const searchEl = host.querySelector<HTMLInputElement>("[data-h-hist-search]");
+        const dateEl = host.querySelector<HTMLInputElement>("[data-h-hist-date]");
+        const clearEl = host.querySelector<HTMLButtonElement>("[data-h-hist-clear]");
+        const syncIdleList = () => {
+          const listEl = host.querySelector<HTMLElement>("[data-h-recent-list]");
+          const curLocale = deps.getLocale();
+          if (listEl) {
+            listEl.innerHTML = buildRecentRowsHtml(curLocale);
+            bindRecentListEvents(listEl);
+          }
+          clearEl?.classList.toggle("hidden", !(historySearch.trim() || historyDate));
+          const cntEl = host.querySelector<HTMLElement>("[data-h-recent-count]");
+          if (cntEl) {
+            const matched = getFilteredRecentRuns(latest?.recentRuns || []).length;
+            cntEl.textContent = String(matched);
+          }
+        };
+        searchEl?.addEventListener("input", () => {
+          historySearch = searchEl.value;
+          syncIdleList();
+        });
+        dateEl?.addEventListener("change", () => {
+          historyDate = dateEl.value;
+          syncIdleList();
+        });
+        clearEl?.addEventListener("click", () => {
+          historySearch = "";
+          historyDate = "";
+          if (searchEl) searchEl.value = "";
+          if (dateEl) dateEl.value = "";
+          syncIdleList();
+        });
+      }
+      const noticeSlot = host.querySelector<HTMLElement>("[data-h-notice-slot]");
+      if (noticeSlot) {
+        noticeSlot.innerHTML = noticeHtml;
+        noticeSlot.querySelector<HTMLButtonElement>("[data-h-dismiss-notice]")?.addEventListener("click", () => {
+          noticeText = "";
+          if (noticeTimerId !== null) {
+            clearTimeout(noticeTimerId);
+            noticeTimerId = null;
+          }
+          render();
+        });
+      }
+      const titleEl = host.querySelector<HTMLElement>("[data-h-recent-title]");
+      if (titleEl) titleEl.textContent = recentTitle;
+      const searchEl = host.querySelector<HTMLInputElement>("[data-h-hist-search]");
+      if (searchEl) {
+        searchEl.placeholder = t(locale, "teamHistorySearchPlaceholder");
+        if (document.activeElement !== searchEl && searchEl.value !== historySearch) {
+          searchEl.value = historySearch;
+        }
+      }
+      const dateEl = host.querySelector<HTMLInputElement>("[data-h-hist-date]");
+      if (dateEl) {
+        dateEl.title = t(locale, "historyDateFilterTitle");
+        if (document.activeElement !== dateEl && dateEl.value !== historyDate) {
+          dateEl.value = historyDate;
+        }
+      }
+      const clearEl = host.querySelector<HTMLButtonElement>("[data-h-hist-clear]");
+      if (clearEl) {
+        clearEl.title = t(locale, "historyClearFilterTitle");
+        clearEl.classList.toggle("hidden", !hasFilter);
+      }
+      const countEl = host.querySelector<HTMLElement>("[data-h-recent-count]");
+      if (countEl) {
+        countEl.textContent = String(totalRuns > 0 ? getFilteredRecentRuns(latest?.recentRuns || []).length : 0);
+      }
+      const listEl = host.querySelector<HTMLElement>("[data-h-recent-list]");
+      if (listEl) {
+        listEl.innerHTML = buildRecentRowsHtml(locale);
+        bindRecentListEvents(listEl);
+      }
+      if (resizeObs) {
+        resizeObs.disconnect();
+        resizeObs = null;
+      }
+      syncElapsedTimer();
+      return;
+    }
+
+    const bodyHtml = `
         ${buildPipelineStripHtml(run, locale)}
         ${
           run.originalRequest
@@ -1409,37 +1618,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const prevInspToolsScrollTop = prevInspToolsEl ? prevInspToolsEl.scrollTop : 0;
     const prevTimelineScrollTop = deps.timeline.scrollTop;
 
-    const showBackBtn = Boolean(run) && !running && (latest?.recentRuns?.length ?? 0) > 0;
-    const backTooltip =
-      locale === "vi"
-        ? "Danh sách lượt chạy"
-        : locale === "ja"
-        ? "実行履歴へ戻る"
-        : "Recent runs";
-
     host.innerHTML = `
-      <div class="h-ctrl-bar">
-        ${showBackBtn ? `<button type="button" class="h-act-btn" data-h-close-run title="${escapeHtml(backTooltip)}">${SVG.arrowLeft}</button>` : ""}
-        <span class="h-team-lbl">${escapeHtml(t(locale, "harnessTitle"))}</span>
-        ${
-          run
-            ? `<div class="h-seg-toggle">
-                <button type="button" class="h-seg-btn${subView === "graph" ? " is-active" : ""}" data-h-sub="graph">${SVG.graph} ${escapeHtml(t(locale, "harnessViewFlow"))}</button>
-                <button type="button" class="h-seg-btn${subView === "console" ? " is-active" : ""}" data-h-sub="console">${SVG.term} ${escapeHtml(t(locale, "harnessViewConsole"))}</button>
-              </div>`
-            : ""
-        }
-        <div class="h-gov-slots zone-${escapeHtml(govZone)}" title="${escapeHtml(govTooltip)}">
-          <span class="h-slot-bars">${slotBars}</span>
-          <span>${usedSlots}/${maxSlots}</span>
-        </div>
-        <div class="h-ctrl-actions">
-          ${canContinue && run ? `<button type="button" class="h-act-btn is-play" data-h-resume="${escapeHtml(run.runId)}" title="${escapeHtml(t(locale, "harnessResumeBtn"))}">${SVG.play}</button>` : ""}
-          <button type="button" class="h-act-btn is-stop" data-h-stop-all ${running ? "" : "disabled"} title="${escapeHtml(t(locale, "harnessStopAllTitle"))}">${SVG.stop}</button>
-          <button type="button" class="h-act-btn" data-h-bootstrap-skills title="${escapeHtml(t(locale, "harnessBootstrapSkillsTitle"))}">${SVG.star}</button>
-          <button type="button" class="h-act-btn" data-h-refresh title="${escapeHtml(t(locale, "harnessRefreshTitle"))}">${SVG.refresh}</button>
-        </div>
-      </div>
       ${noticeHtml}
       ${bodyHtml}
     `;
@@ -1463,17 +1642,6 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       promptOpen = !promptOpen;
       render();
     });
-    host.querySelectorAll<HTMLButtonElement>("[data-h-sub]").forEach((b) =>
-      b.addEventListener("click", () => {
-        const next = b.dataset.hSub === "console" ? "console" : "graph";
-        subView = next;
-        render();
-        if (next === "console") {
-          const st = host.querySelector<HTMLElement>("#hConsoleStream");
-          if (st) st.scrollTop = st.scrollHeight;
-        }
-      })
-    );
     host.querySelectorAll<HTMLButtonElement>("[data-h-node]").forEach((b) =>
       b.addEventListener("click", () => {
         const id = b.dataset.hNode;
@@ -1499,15 +1667,6 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         if (st) st.scrollTop = st.scrollHeight;
       })
     );
-    host.querySelector<HTMLButtonElement>("[data-h-stop-all]")?.addEventListener("click", () => {
-      deps.post({ type: "orchestratorStopAll" });
-    });
-    host.querySelector<HTMLButtonElement>("[data-h-bootstrap-skills]")?.addEventListener("click", () => {
-      deps.post({ type: "orchestratorBootstrapSkills" });
-    });
-    host.querySelector<HTMLButtonElement>("[data-h-refresh]")?.addEventListener("click", () => {
-      deps.post({ type: "orchestratorRefresh" });
-    });
     host.querySelectorAll<HTMLButtonElement>("[data-h-stop-worker]").forEach((b) =>
       b.addEventListener("click", () => {
         const taskId = b.dataset.hStopWorker;
@@ -1534,15 +1693,6 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       }
       render();
     });
-    host.querySelector<HTMLButtonElement>("[data-h-close-run]")?.addEventListener("click", () => {
-      deps.post({ type: "orchestratorCloseRunView" });
-    });
-    host.querySelectorAll<HTMLButtonElement>("[data-h-view-run]").forEach((b) =>
-      b.addEventListener("click", () => {
-        const id = b.dataset.hViewRun;
-        if (id) deps.post({ type: "orchestratorViewRun", runId: id });
-      })
-    );
     host.querySelectorAll<HTMLButtonElement>("[data-h-resume]").forEach((b) =>
       b.addEventListener("click", () => {
         const id = b.dataset.hResume;
@@ -1581,5 +1731,22 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     applyState,
     showNotice,
     rerender: render,
+    getTopBarState: () => lastTopBarState,
+    setSubView: (next: "graph" | "console") => {
+      subView = next;
+      render();
+      if (next === "console") {
+        const st = cardEl?.querySelector<HTMLElement>("#hConsoleStream");
+        if (st) st.scrollTop = st.scrollHeight;
+      }
+    },
+    closeRunView: () => deps.post({ type: "orchestratorCloseRunView" }),
+    resumeActiveRun: () => {
+      const r = latest?.activeRun;
+      if (r) deps.post({ type: "orchestratorResumeRun", runId: r.runId });
+    },
+    stopAll: () => deps.post({ type: "orchestratorStopAll" }),
+    bootstrapSkills: () => deps.post({ type: "orchestratorBootstrapSkills" }),
+    refresh: () => deps.post({ type: "orchestratorRefresh" }),
   };
 }

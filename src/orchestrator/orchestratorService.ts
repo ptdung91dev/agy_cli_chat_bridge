@@ -199,7 +199,7 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     const { leadModel, workerModel } = this.getConfiguredModels();
     return {
       activeRun: sched?.getActiveState() ?? null,
-      recentRuns: sched?.listRecentRuns(10) ?? [],
+      recentRuns: sched?.listRecentRuns(50) ?? [],
       governor: this.lastGovernor,
       fingerprint: this.lastFingerprint,
       skillHealth: this.lastSkillHealth,

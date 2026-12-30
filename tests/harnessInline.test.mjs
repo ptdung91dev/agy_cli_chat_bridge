@@ -854,4 +854,46 @@ describe("Harness inline chat integration & live events", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("uses unified single-row topbar and 2-layout searchable/date-filtered history in both Chat and Team AI", () => {
+    const provSrc = fs.readFileSync(path.resolve("src/extension/chatViewProvider.ts"), "utf8");
+    const mainSrc = fs.readFileSync(path.resolve("webview/main.ts"), "utf8");
+    const hpSrc = fs.readFileSync(path.resolve("webview/harnessPanel.ts"), "utf8");
+    const svcSrc = fs.readFileSync(path.resolve("src/orchestrator/orchestratorService.ts"), "utf8");
+
+    // Old history button & popover and duplicate h-ctrl-bar are removed
+    assert.doesNotMatch(provSrc, /id="btnHistory"/);
+    assert.doesNotMatch(provSrc, /id="historyPanel"/);
+    assert.doesNotMatch(hpSrc, /class="h-ctrl-bar"/);
+
+    // Unified topbar hosts back button + tab-scoped controls (single reload button with Team refresh in menu)
+    assert.match(provSrc, /id="btnBackToHistory"/);
+    assert.match(provSrc, /id="teamTopControls"/);
+    assert.match(provSrc, /id="btnTeamStop"/);
+    assert.match(provSrc, /id="btnTeamSkills"/);
+    assert.doesNotMatch(provSrc, /id="btnTeamRefresh"/);
+    assert.match(provSrc, /id="btnMenuTeamRefresh"/);
+
+    // Chat outer history view has search, date filter, descending sort, and view button
+    assert.match(provSrc, /id="chatHistoryView"/);
+    assert.match(provSrc, /id="chatHistorySearch"/);
+    assert.match(provSrc, /id="chatHistoryDate"/);
+    assert.match(mainSrc, /chatViewMode:\s*"history"\s*\|\s*"detail"\s*=\s*"history"/);
+    assert.match(mainSrc, /toLocalDateKey\(s\.updatedAt\)/);
+
+    // Team AI outer history view supports search, date filter, descending sort, and 50 runs
+    assert.match(hpSrc, /data-h-hist-search/);
+    assert.match(hpSrc, /data-h-hist-date/);
+    assert.match(hpSrc, /toLocalDateKey\(r\.updatedAt\)/);
+    assert.match(svcSrc, /listRecentRuns\(50\)/);
+
+    // Fullview panels (Settings / Manual) must hide chat-history-view and banners
+    const cssSrc = fs.readFileSync(path.resolve("webview/styles.css"), "utf8");
+    assert.match(cssSrc, /\.app-shell\.is-fullview\s*>\s*\.chat-history-view/);
+
+    // Clicking outside node boxes/inspector in Team AI timeline closes the inspector
+    assert.match(hpSrc, /deps\.timeline\.addEventListener\("click"/);
+    assert.match(hpSrc, /\[data-h-node\], \.h-inspector/);
+    assert.match(hpSrc, /selectedNodeId = null;\s*render\(\);/);
+  });
 });

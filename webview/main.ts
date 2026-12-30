@@ -149,10 +149,26 @@ const quotaBody = document.getElementById("quotaBody")!;
 const btnRefreshQuota = document.getElementById("btnRefreshQuota")!;
 const btnCloseQuota = document.getElementById("btnCloseQuota")!;
 
-const btnHistory = document.getElementById("btnHistory") as HTMLButtonElement;
-const historyPanel = document.getElementById("historyPanel")!;
-const historyList = document.getElementById("historyList")!;
-const btnCloseHistory = document.getElementById("btnCloseHistory")!;
+const btnBackToHistory = document.getElementById("btnBackToHistory") as HTMLButtonElement | null;
+const teamTopControls = document.getElementById("teamTopControls");
+const teamSegToggle = document.getElementById("teamSegToggle");
+const btnTeamSubGraph = document.getElementById("btnTeamSubGraph") as HTMLButtonElement | null;
+const btnTeamSubConsole = document.getElementById("btnTeamSubConsole") as HTMLButtonElement | null;
+const teamGovSlots = document.getElementById("teamGovSlots");
+const teamSlotBars = document.getElementById("teamSlotBars");
+const teamSlotLabel = document.getElementById("teamSlotLabel");
+const btnTeamResume = document.getElementById("btnTeamResume") as HTMLButtonElement | null;
+const btnTeamStop = document.getElementById("btnTeamStop") as HTMLButtonElement | null;
+const btnTeamSkills = document.getElementById("btnTeamSkills") as HTMLButtonElement | null;
+const btnMenuTeamRefresh = document.getElementById("btnMenuTeamRefresh") as HTMLButtonElement | null;
+
+const chatHistoryView = document.getElementById("chatHistoryView");
+const chatHistoryCount = document.getElementById("chatHistoryCount");
+const chatHistorySearch = document.getElementById("chatHistorySearch") as HTMLInputElement | null;
+const chatHistoryDate = document.getElementById("chatHistoryDate") as HTMLInputElement | null;
+const btnClearChatHistoryFilter = document.getElementById("btnClearChatHistoryFilter") as HTMLButtonElement | null;
+const chatHistoryList = document.getElementById("chatHistoryList");
+
 const btnSettings = document.getElementById("btnSettings")!;
 const btnManual = document.getElementById("btnManual")!;
 const tabChat = document.getElementById("tabChat") as HTMLButtonElement | null;
@@ -590,16 +606,71 @@ function renderCheckpointDock(): void {
   checkpointDockSlot.innerHTML = "";
 }
 
+let chatViewMode: "history" | "detail" = "history";
+let chatHistorySearchQuery = "";
+let chatHistoryDateFilter = "";
+
+function toLocalDateKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function setChatViewMode(next: "history" | "detail"): void {
+  chatViewMode = next;
+  if (next === "history") {
+    renderHistoryList();
+  }
+  syncTopbarControls();
+}
+
+function syncTopbarControls(): void {
+  const isHarness = composerExecMode === "harness";
+  const teamState = harnessPanel.getTopBarState();
+
+  appShell.classList.toggle("is-team-tab", isHarness);
+  appShell.classList.toggle("is-chat-history", !isHarness && chatViewMode === "history");
+
+  // Main content panes (2 layouts per tab: outer history vs inner active view)
+  chatHistoryView?.classList.toggle("hidden", isHarness || chatViewMode !== "history");
+  timeline.classList.toggle("hidden", !isHarness && chatViewMode === "history");
+
+  // Unified topbar left slot
+  const showBack = isHarness ? teamState.showBack : chatViewMode === "detail";
+  btnBackToHistory?.classList.toggle("hidden", !showBack);
+  btnCheckpoints?.classList.toggle("hidden", isHarness || chatViewMode !== "detail");
+  teamTopControls?.classList.toggle("hidden", !isHarness);
+  teamSegToggle?.classList.toggle("hidden", !(isHarness && teamState.hasRun));
+  btnTeamSubGraph?.classList.toggle("is-active", teamState.subView === "graph");
+  btnTeamSubConsole?.classList.toggle("is-active", teamState.subView === "console");
+  if (teamGovSlots) {
+    teamGovSlots.className = `h-gov-slots zone-${teamState.govZone}`;
+    teamGovSlots.title = teamState.govTooltip;
+  }
+  if (teamSlotBars) {
+    teamSlotBars.innerHTML = teamState.slotBarsHtml;
+  }
+  if (teamSlotLabel) {
+    teamSlotLabel.textContent = `${teamState.usedSlots}/${teamState.maxSlots}`;
+  }
+
+  // Unified topbar right slot (hide buttons unusable in current tab/layout)
+  btnNewChat.classList.toggle("hidden", isHarness);
+  btnTeamResume?.classList.toggle("hidden", !(isHarness && teamState.hasRun && teamState.canContinue));
+  btnTeamStop?.classList.toggle("hidden", !(isHarness && teamState.running));
+  btnTeamSkills?.classList.toggle("hidden", !isHarness);
+  btnMenuTeamRefresh?.classList.toggle("hidden", !isHarness);
+}
+
 function syncComposerExecModeUI(): void {
   const isHarness = composerExecMode === "harness";
-  appShell.classList.toggle("is-team-tab", isHarness);
   tabChat?.classList.toggle("is-active", !isHarness);
   tabChat?.setAttribute("aria-selected", String(!isHarness));
   tabTeam?.classList.toggle("is-active", isHarness);
   tabTeam?.setAttribute("aria-selected", String(isHarness));
-  btnCheckpoints?.classList.toggle("hidden", isHarness);
-  btnHistory.classList.toggle("hidden", isHarness);
-  btnNewChat.classList.toggle("hidden", isHarness);
   document.getElementById("modelPickerWrap")?.classList.toggle("hidden", isHarness);
   teamLeadModelWrap?.classList.toggle("hidden", !isHarness);
   teamWorkerModelWrap?.classList.toggle("hidden", !isHarness);
@@ -608,6 +679,7 @@ function syncComposerExecModeUI(): void {
     closeModelMenu();
   } else {
     closeTeamModelMenus();
+    renderHistoryList();
   }
   composerCard?.classList.toggle("is-harness-mode", isHarness);
   promptInput.placeholder = t(
@@ -615,6 +687,7 @@ function syncComposerExecModeUI(): void {
     isHarness ? "composerModeHarnessPlaceholder" : "composerPlaceholder"
   );
   harnessPanel.setHarnessModeActive(isHarness);
+  syncTopbarControls();
   renderCheckpointDock();
   syncCliReadinessUI();
   if (isHarness) {
@@ -635,6 +708,10 @@ const harnessPanel = createHarnessPanelController({
       btnSend.disabled = running;
       btnStop.classList.toggle("hidden", !running);
     }
+    syncTopbarControls();
+  },
+  onHeaderStateChange: () => {
+    syncTopbarControls();
   },
   scrollToBottom: () => {
     timeline.scrollTop = timeline.scrollHeight;
@@ -1027,7 +1104,45 @@ function hasDraggedFiles(e: DragEvent): boolean {
 // トップバー＆メニュー操作
 btnNewChat.addEventListener("click", () => {
   closeAllOverlays();
+  setChatViewMode("detail");
   post({ type: "newSession" });
+});
+
+btnBackToHistory?.addEventListener("click", () => {
+  closeAllPopovers();
+  if (composerExecMode === "harness") {
+    harnessPanel.closeRunView();
+  } else {
+    setChatViewMode("history");
+  }
+});
+
+btnTeamSubGraph?.addEventListener("click", () => harnessPanel.setSubView("graph"));
+btnTeamSubConsole?.addEventListener("click", () => harnessPanel.setSubView("console"));
+btnTeamResume?.addEventListener("click", () => harnessPanel.resumeActiveRun());
+btnTeamStop?.addEventListener("click", () => harnessPanel.stopAll());
+btnTeamSkills?.addEventListener("click", () => harnessPanel.bootstrapSkills());
+btnMenuTeamRefresh?.addEventListener("click", () => {
+  closeAllPopovers();
+  harnessPanel.refresh();
+});
+
+chatHistorySearch?.addEventListener("input", () => {
+  chatHistorySearchQuery = chatHistorySearch.value;
+  renderHistoryList();
+});
+
+chatHistoryDate?.addEventListener("change", () => {
+  chatHistoryDateFilter = chatHistoryDate.value;
+  renderHistoryList();
+});
+
+btnClearChatHistoryFilter?.addEventListener("click", () => {
+  chatHistorySearchQuery = "";
+  chatHistoryDateFilter = "";
+  if (chatHistorySearch) chatHistorySearch.value = "";
+  if (chatHistoryDate) chatHistoryDate.value = "";
+  renderHistoryList();
 });
 
 btnRestart.addEventListener("click", (e) => {
@@ -1069,21 +1184,6 @@ btnCloseQuota.addEventListener("click", () => {
   syncPopoverBackdrop();
 });
 btnRefreshQuota.addEventListener("click", () => post({ type: "refreshQuota" }));
-
-btnHistory.addEventListener("click", () => {
-  const willOpen = historyPanel.classList.contains("hidden");
-  closeAllPopovers();
-  if (willOpen) {
-    renderHistoryList();
-    historyPanel.classList.remove("hidden");
-    syncPopoverBackdrop();
-  }
-});
-
-btnCloseHistory.addEventListener("click", () => {
-  historyPanel.classList.add("hidden");
-  syncPopoverBackdrop();
-});
 
 btnSettings.addEventListener("click", () => {
   const willOpen = settingsPanel.classList.contains("hidden");
@@ -1530,9 +1630,6 @@ document.addEventListener("click", (e) => {
   }
   if (!quotaPanel.contains(target) && !btnQuota.contains(target)) {
     quotaPanel.classList.add("hidden");
-  }
-  if (!historyPanel.contains(target) && !btnHistory.contains(target)) {
-    historyPanel.classList.add("hidden");
   }
   syncPopoverBackdrop();
 });
@@ -2019,7 +2116,6 @@ emptyState.addEventListener("click", (e) => {
 function syncPopoverBackdrop(): void {
   const anyOpen =
     !quotaPanel.classList.contains("hidden") ||
-    !historyPanel.classList.contains("hidden") ||
     Boolean(checkpointsPanel && !checkpointsPanel.classList.contains("hidden"));
   popoverBackdrop.classList.toggle("hidden", !anyOpen);
 }
@@ -2037,7 +2133,6 @@ function syncFullViewState(): void {
 function closeAllPopovers(): void {
   closeConfirmDialog();
   quotaPanel.classList.add("hidden");
-  historyPanel.classList.add("hidden");
   checkpointsPanel?.classList.add("hidden");
   attachMenu.classList.add("hidden");
   closeModeMenu();
@@ -2521,6 +2616,7 @@ function submitPrompt(): void {
     if (!trimmed && pendingImages.length === 0 && pendingTags.length === 0) {
       return;
     }
+    setChatViewMode("detail");
     pendingPromptOnReady = pendingPromptOnReady
       ? {
           text: [pendingPromptOnReady.text.trim(), text.trim()].filter(Boolean).join("\n\n"),
@@ -2546,6 +2642,8 @@ function submitPrompt(): void {
   if (!trimmed && pendingImages.length === 0 && pendingTags.length === 0) {
     return;
   }
+
+  setChatViewMode("detail");
 
   if (trimmed) {
     if (promptHistory.length === 0 || promptHistory[promptHistory.length - 1] !== trimmed) {
@@ -2915,7 +3013,6 @@ function syncCliReadinessUI(): void {
     }
   };
 
-  setBtnLocked(btnHistory, lockChatControls, t(loc, "btnHistoryTitle"));
   setBtnLocked(btnNewChat, lockChatControls, t(loc, "btnNewChatTitle"));
   setBtnLocked(modelPickerBtn, lockChatControls, t(loc, "modelPickerTitle"));
   setBtnLocked(modePickerBtn, lockChatControls, t(loc, "modePickerTitle"));
@@ -4757,33 +4854,89 @@ function renderQuota(q: QuotaState): void {
 }
 
 function renderHistoryList(): void {
-  const validSessions = sessions.filter(
-    (s) => typeof s?.sessionId === "string" && s.sessionId.trim().length > 0
-  );
+  if (!chatHistoryList) return;
   const loc = getUiLocale();
+  const hasFilter = Boolean(chatHistorySearchQuery.trim() || chatHistoryDateFilter);
+  btnClearChatHistoryFilter?.classList.toggle("hidden", !hasFilter);
+
+  const validSessions = sessions
+    .filter((s) => typeof s?.sessionId === "string" && s.sessionId.trim().length > 0)
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+
   if (validSessions.length === 0) {
-    historyList.innerHTML = `<div class="quota-label history-empty">${escapeHtml(t(loc, "historyEmpty"))}</div>`;
+    if (chatHistoryCount) chatHistoryCount.textContent = "0";
+    chatHistoryList.innerHTML = `<div class="hist-empty">${escapeHtml(t(loc, "historyEmpty"))}<div class="hist-empty-hint">${escapeHtml(t(loc, "historyEmptyHint"))}</div></div>`;
     return;
   }
 
-  historyList.innerHTML = "";
-  for (const s of validSessions) {
-    const row = document.createElement("div");
-    row.className = `history-row ${s.sessionId === currentSessionId ? "active" : ""}`;
+  const q = chatHistorySearchQuery.trim().toLowerCase();
+  const filtered = validSessions.filter((s) => {
+    if (chatHistoryDateFilter && toLocalDateKey(s.updatedAt) !== chatHistoryDateFilter) {
+      return false;
+    }
+    if (q) {
+      const hay = `${s.title || ""} ${s.modelId || ""} ${s.sessionId || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
 
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "history-item";
-    const dateLocale = loc === "vi" ? "vi-VN" : loc === "ja" ? "ja-JP" : "en-US";
-    const timeStr = new Date(s.updatedAt).toLocaleString(dateLocale);
-    btn.innerHTML = `
-      <span class="history-item-title">${escapeHtml(s.title)}</span>
-      <span class="history-item-meta">${escapeHtml(s.modelId || "auto")} · ${escapeHtml(timeStr)}</span>
-    `;
-    btn.addEventListener("click", () => {
+  if (chatHistoryCount) chatHistoryCount.textContent = String(filtered.length);
+
+  if (filtered.length === 0) {
+    chatHistoryList.innerHTML = `<div class="hist-empty">${escapeHtml(t(loc, "historyNoMatches"))}</div>`;
+    return;
+  }
+
+  chatHistoryList.innerHTML = "";
+  const dateLocale = loc === "vi" ? "vi-VN" : loc === "ja" ? "ja-JP" : "en-US";
+  const viewLabel = t(loc, "historyViewBtn");
+
+  for (const s of filtered) {
+    const row = document.createElement("div");
+    row.className = `h-recent-row hist-card-row${s.sessionId === currentSessionId ? " is-current" : ""}`;
+
+    const body = document.createElement("div");
+    body.className = "h-recent-body";
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "h-recent-req";
+    titleEl.title = s.title;
+    titleEl.textContent = s.title;
+
+    const metaEl = document.createElement("div");
+    metaEl.className = "h-recent-meta";
+    const d = new Date(s.updatedAt);
+    const timeStr = Number.isNaN(d.getTime())
+      ? ""
+      : d.toLocaleString(dateLocale, {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+    metaEl.innerHTML = `<span class="h-recent-badge">${escapeHtml(s.modelId || "auto")}</span>${timeStr ? `<span>${escapeHtml(timeStr)}</span>` : ""}<span class="h-recent-id">#${escapeHtml(s.sessionId.slice(-6))}</span>`;
+
+    body.append(titleEl, metaEl);
+
+    const rowActions = document.createElement("div");
+    rowActions.className = "hist-card-actions";
+
+    const viewBtn = document.createElement("button");
+    viewBtn.type = "button";
+    viewBtn.className = "h-recent-btn";
+    viewBtn.textContent = viewLabel;
+    viewBtn.addEventListener("click", () => {
       if (!s.sessionId) return;
       closeAllOverlays();
-      post({ type: "loadSession", sessionId: s.sessionId });
+      const hasLoadedMsgs = Boolean(
+        timeline.querySelector(".msg-user, .msg-assistant, .turn-error")
+      );
+      setChatViewMode("detail");
+      if (s.sessionId !== currentSessionId || !hasLoadedMsgs) {
+        post({ type: "loadSession", sessionId: s.sessionId });
+      }
     });
 
     const renameBtn = document.createElement("button");
@@ -4808,12 +4961,9 @@ function renderHistoryList(): void {
       post({ type: "deleteSession", sessionId: s.sessionId });
     });
 
-    const rowActions = document.createElement("div");
-    rowActions.className = "history-row-actions";
-    rowActions.append(renameBtn, deleteBtn);
-
-    row.append(btn, rowActions);
-    historyList.appendChild(row);
+    rowActions.append(viewBtn, renameBtn, deleteBtn);
+    row.append(body, rowActions);
+    chatHistoryList.appendChild(row);
   }
 }
 
@@ -5084,6 +5234,8 @@ window.addEventListener("message", (event: MessageEvent<ExtensionToWebviewMessag
       if (msg.orchestratorState?.workerModel) teamWorkerModelId = msg.orchestratorState.workerModel;
       renderTeamModelPickers();
       harnessPanel.applyState(msg.orchestratorState);
+      renderHistoryList();
+      syncTopbarControls();
       if (msg.promptQueue) {
         currentQueue = msg.promptQueue;
         queuePaused = Boolean(msg.queuePaused);
@@ -5133,6 +5285,7 @@ window.addEventListener("message", (event: MessageEvent<ExtensionToWebviewMessag
       if (msg.orchestratorState?.workerModel) teamWorkerModelId = msg.orchestratorState.workerModel;
       renderTeamModelPickers();
       harnessPanel.applyState(msg.orchestratorState);
+      syncTopbarControls();
       break;
     }
     case "globalGeminiMdUpdated": {
@@ -5246,16 +5399,19 @@ window.addEventListener("message", (event: MessageEvent<ExtensionToWebviewMessag
       if (msg.resetTimeline) {
         clearTimeline();
       }
+      renderHistoryList();
+      syncTopbarControls();
       break;
     }
     case "sessionsUpdated": {
       sessions = msg.sessions;
-      if (!historyPanel.classList.contains("hidden")) {
-        renderHistoryList();
-      }
+      renderHistoryList();
       break;
     }
     case "userEcho": {
+      if (composerExecMode === "chat" && chatViewMode !== "detail") {
+        setChatViewMode("detail");
+      }
       appendUserEcho(msg.text, msg.images, msg.tags, msg.checkpointId);
       break;
     }

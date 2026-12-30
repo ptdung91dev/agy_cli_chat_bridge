@@ -3365,16 +3365,34 @@ export class GeminiChatViewProvider
     </nav>
     <header class="topbar">
       <div class="topbar-left">
-        <button type="button" class="mini-btn checkpoints-trigger-btn" id="btnCheckpoints" data-i18n-title="checkpointsTitle" title="${t(locale, "checkpointsTitle")}">⏱ <span id="cpCountLabel">${t(locale, "checkpointsBtn", { count: 0 })}</span></button>
+        <button type="button" class="mini-btn topbar-back-btn hidden" id="btnBackToHistory" data-i18n-title="historyBackTitle" title="${t(locale, "historyBackTitle")}">
+          <span class="topbar-back-ico" aria-hidden="true">←</span>
+          <span data-i18n="historyBackBtn">${t(locale, "historyBackBtn")}</span>
+        </button>
+        <button type="button" class="mini-btn checkpoints-trigger-btn hidden" id="btnCheckpoints" data-i18n-title="checkpointsTitle" title="${t(locale, "checkpointsTitle")}">⏱ <span id="cpCountLabel">${t(locale, "checkpointsBtn", { count: 0 })}</span></button>
+        <div class="topbar-team-controls hidden" id="teamTopControls">
+          <div class="h-seg-toggle hidden" id="teamSegToggle">
+            <button type="button" class="h-seg-btn is-active" id="btnTeamSubGraph" data-team-sub="graph" data-i18n="harnessViewFlow">${t(locale, "harnessViewFlow")}</button>
+            <button type="button" class="h-seg-btn" id="btnTeamSubConsole" data-team-sub="console" data-i18n="harnessViewConsole">${t(locale, "harnessViewConsole")}</button>
+          </div>
+          <div class="h-gov-slots zone-green" id="teamGovSlots">
+            <span class="h-slot-bars" id="teamSlotBars"></span>
+            <span id="teamSlotLabel">0/3</span>
+          </div>
+        </div>
       </div>
       <div class="topbar-actions">
-        <button class="icon-btn" id="btnHistory" data-i18n-title="btnHistoryTitle" title="${t(locale, "btnHistoryTitle")}">⏱</button>
-        <button class="icon-btn" id="btnNewChat" data-i18n-title="btnNewChatTitle" title="${t(locale, "btnNewChatTitle")}">＋</button>
-        <button class="icon-btn" id="btnSettings" data-i18n-title="btnSettingsTitle" title="${t(locale, "btnSettingsTitle")}">⚙</button>
-        <button class="icon-btn" id="btnManual" data-i18n-title="btnManualTitle" title="${t(locale, "btnManualTitle")}">？</button>
+        <button type="button" class="icon-btn" id="btnNewChat" data-i18n-title="btnNewChatTitle" title="${t(locale, "btnNewChatTitle")}">＋</button>
+        <button type="button" class="icon-btn topbar-team-btn is-play hidden" id="btnTeamResume" data-i18n-title="harnessResumeBtn" title="${t(locale, "harnessResumeBtn")}"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg></button>
+        <button type="button" class="icon-btn topbar-team-btn is-stop hidden" id="btnTeamStop" data-i18n-title="harnessStopAllTitle" title="${t(locale, "harnessStopAllTitle")}"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg></button>
+        <button type="button" class="icon-btn topbar-team-btn hidden" id="btnTeamSkills" data-i18n-title="harnessBootstrapSkillsTitle" title="${t(locale, "harnessBootstrapSkillsTitle")}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"></polygon></svg></button>
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <button type="button" class="icon-btn" id="btnSettings" data-i18n-title="btnSettingsTitle" title="${t(locale, "btnSettingsTitle")}">⚙</button>
+        <button type="button" class="icon-btn" id="btnManual" data-i18n-title="btnManualTitle" title="${t(locale, "btnManualTitle")}">？</button>
         <div class="restart-menu-wrap">
           <button type="button" class="icon-btn" id="btnRestart" data-i18n-title="btnRestartTitle" title="${t(locale, "btnRestartTitle")}" aria-haspopup="menu" aria-expanded="false">↻</button>
           <div class="restart-menu hidden" id="restartMenu" role="menu">
+            <button type="button" class="menu-item hidden" id="btnMenuTeamRefresh" role="menuitem" data-i18n="teamRefreshRunsItem" data-i18n-title="harnessRefreshTitle" title="${t(locale, "harnessRefreshTitle")}">${t(locale, "teamRefreshRunsItem")}</button>
             <button type="button" class="menu-item" id="btnRestartCli" role="menuitem" data-i18n="restartCliItem">${t(locale, "restartCliItem")}</button>
             <button type="button" class="menu-item" id="btnRestartExtension" role="menuitem" data-i18n="restartExtItem">${t(locale, "restartExtItem")}</button>
             <button type="button" class="menu-item" id="btnReloadWindow" role="menuitem" data-i18n="reloadWindowItem" data-i18n-title="reloadWindowTitle" title="${t(locale, "reloadWindowTitle")}">${t(locale, "reloadWindowItem")}</button>
@@ -3401,14 +3419,6 @@ export class GeminiChatViewProvider
     </div>
 
     <div class="popover-backdrop hidden" id="popoverBackdrop"></div>
-
-    <div class="popover-panel hidden" id="historyPanel">
-      <div class="popover-header">
-        <span data-i18n="historyTitle">${t(locale, "historyTitle")}</span>
-        <button class="mini-close" id="btnCloseHistory" data-i18n-title="closeTitle" title="${t(locale, "closeTitle")}">×</button>
-      </div>
-      <div class="history-list" id="historyList"></div>
-    </div>
 
     <div class="popover-panel hidden" id="quotaPanel">
       <div class="popover-header">
@@ -3616,7 +3626,20 @@ export class GeminiChatViewProvider
       <div class="manual-body" id="manualBody">${t(locale, "manualBodyHtml")}</div>
     </section>
 
-    <main class="timeline" id="timeline">
+    <section class="chat-history-view" id="chatHistoryView" data-i18n-aria="historyTitle" aria-label="${t(locale, "historyTitle")}">
+      <div class="hist-head">
+        <span class="hist-title" data-i18n="historyTitle">${t(locale, "historyTitle")}</span>
+        <span class="hist-count" id="chatHistoryCount">0</span>
+      </div>
+      <div class="hist-filter-bar">
+        <input type="search" class="hist-search-input" id="chatHistorySearch" data-i18n-placeholder="historySearchPlaceholder" placeholder="${t(locale, "historySearchPlaceholder")}" />
+        <input type="date" class="hist-date-input" id="chatHistoryDate" data-i18n-title="historyDateFilterTitle" title="${t(locale, "historyDateFilterTitle")}" />
+        <button type="button" class="hist-clear-btn hidden" id="btnClearChatHistoryFilter" data-i18n-title="historyClearFilterTitle" title="${t(locale, "historyClearFilterTitle")}">×</button>
+      </div>
+      <div class="hist-list" id="chatHistoryList"></div>
+    </section>
+
+    <main class="timeline hidden" id="timeline">
       <div class="empty-state" id="emptyState">
         <div class="empty-ready-view${this.status === "ready" ? "" : " hidden"}" id="emptyReadyView">
           <div class="empty-sparkle">✦</div>
