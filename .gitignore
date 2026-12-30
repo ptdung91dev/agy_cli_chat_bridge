@@ -5,6 +5,7 @@ out/
 release/
 coverage/
 *.tsbuildinfo
+demo/
 
 # Packaging & test artifacts
 *.zip

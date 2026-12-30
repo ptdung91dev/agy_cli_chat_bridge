@@ -82,12 +82,13 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     if (!this.scheduler || this.schedulerWorkspaceRoot !== root) {
       this.schedulerWorkspaceRoot = root;
       const cfg = vscode.workspace.getConfiguration("geminiCliChat");
+      const models = this.getConfiguredModels();
       this.scheduler = new DagScheduler({
         workspaceRoot: root,
         extensionRoot: this.extensionRoot,
         configuredCliPath: cfg.get<string>("cliPath", ""),
-        workerModel: cfg.get<string>("orchestratorWorkerModel", "gemini-helium-high"),
-        reviewerModel: cfg.get<string>("orchestratorReviewerModel", "gemini-4-neon-medium"),
+        workerModel: models.workerModel,
+        reviewerModel: models.leadModel,
         maxParallelWorkers: cfg.get<number>("maxParallelWorkers", 3),
         callbacks: {
           onStateChanged: () => this.emitSnapshot(),
@@ -150,6 +151,26 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     return result;
   }
 
+  getConfiguredModels(): { leadModel: string; workerModel: string } {
+    const cfg = vscode.workspace.getConfiguration("geminiCliChat");
+    return {
+      leadModel: cfg.get<string>("orchestratorReviewerModel", "gemini-4-neon-medium").trim() || "gemini-4-neon-medium",
+      workerModel: cfg.get<string>("orchestratorWorkerModel", "gemini-helium-high").trim() || "gemini-helium-high",
+    };
+  }
+
+  async setModels(models: { leadModel?: string; workerModel?: string }): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration("geminiCliChat");
+    if (models.leadModel?.trim()) {
+      await cfg.update("orchestratorReviewerModel", models.leadModel.trim(), vscode.ConfigurationTarget.Global);
+    }
+    if (models.workerModel?.trim()) {
+      await cfg.update("orchestratorWorkerModel", models.workerModel.trim(), vscode.ConfigurationTarget.Global);
+    }
+    this.scheduler?.setModels(models);
+    this.emitSnapshot();
+  }
+
   getSnapshot(): OrchestratorDashboardSnapshot {
     const sched = this.getOrCreateScheduler();
     if (!this.lastGovernor) {
@@ -158,6 +179,7 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     if (!this.lastFingerprint && this.getWorkspaceRoot()) {
       this.refreshSkillHealth();
     }
+    const { leadModel, workerModel } = this.getConfiguredModels();
     return {
       activeRun: sched?.getActiveState() ?? null,
       recentRuns: sched?.listRecentRuns(10) ?? [],
@@ -165,6 +187,8 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
       fingerprint: this.lastFingerprint,
       skillHealth: this.lastSkillHealth,
       stopPendingRollbackFiles: [...this.stopPendingRollbackFiles],
+      leadModel,
+      workerModel,
     };
   }
 
@@ -270,6 +294,21 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     const state = sched.abortRun(runId);
     this.emitSnapshot();
     return state;
+  }
+
+  viewRun(runId: string): RunState | null {
+    const sched = this.getOrCreateScheduler();
+    if (!sched || !runId.trim()) return null;
+    const state = sched.loadRunForView(runId);
+    this.emitSnapshot();
+    return state;
+  }
+
+  closeRunView(): void {
+    const sched = this.getOrCreateScheduler();
+    if (!sched) return;
+    sched.clearActiveRunView();
+    this.emitSnapshot();
   }
 
   getActiveLeasedPaths(): Array<{ taskId: string; paths: string[] }> {

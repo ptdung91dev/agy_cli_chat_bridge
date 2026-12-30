@@ -470,4 +470,56 @@ describe("Harness inline chat integration & live events", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("records directiveSummary/resultSummary on agents and retains up to 180 activityLog entries", async () => {
+    const { DagScheduler } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orgflow-test-"));
+    try {
+      const sched = new DagScheduler({
+        workspaceRoot: root,
+        callbacks: { getLocale: () => "en" },
+      });
+      const state = {
+        runId: "run-flow",
+        workspaceRoot: root,
+        originalRequest: "Build Org-Flow",
+        flowTier: "medium",
+        stage: "G5_EXECUTE",
+        agents: [],
+        timeline: [],
+        milestones: [],
+        tasks: [],
+        reviewRound: 0,
+        maxReviewRounds: 2,
+        specRound: 1,
+        evidence: [],
+        escalations: [],
+        touchedFiles: [],
+        usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      sched.upsertAgent(state, {
+        id: "T1",
+        role: "worker",
+        title: "Build graph",
+        waveIndex: 2,
+        ownedPaths: ["src/a.ts"],
+        directiveSummary: "Implement dynamic SVG edges",
+        status: "running",
+      });
+      assert.equal(state.agents[0].directiveSummary, "Implement dynamic SVG edges");
+      sched.finishAgent(state, "T1", "completed", 500, "2 file(s) updated");
+      assert.equal(state.agents[0].resultSummary, "2 file(s) updated");
+
+      for (let i = 0; i < 200; i++) {
+        sched.recordActivity(state, "T1", "info", `log-${i}`, "done", false);
+      }
+      assert.equal(state.activityLog.length, 180);
+      assert.equal(state.activityLog[0].summary, "log-20");
+      assert.equal(state.activityLog[179].summary, "log-199");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

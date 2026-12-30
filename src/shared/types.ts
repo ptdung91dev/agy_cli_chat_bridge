@@ -407,6 +407,9 @@ export type WebviewToExtensionMessage =
   | { type: "orchestratorRefresh" }
   | { type: "orchestratorStartRun"; prompt: string }
   | { type: "orchestratorResumeRun"; runId: string }
+  | { type: "orchestratorViewRun"; runId: string }
+  | { type: "orchestratorCloseRunView" }
+  | { type: "orchestratorSetModels"; leadModel?: string; workerModel?: string }
   | { type: "orchestratorStopAll" }
   | { type: "orchestratorRollbackRun"; runId?: string }
   | { type: "orchestratorKeepStoppedFiles" }

@@ -377,6 +377,7 @@ export class DagScheduler {
       model?: string;
       dependsOn?: string[];
       ownedPaths?: string[];
+      directiveSummary?: string;
       status?: HarnessAgentNode["status"];
     }
   ): HarnessAgentNode {
@@ -393,6 +394,7 @@ export class DagScheduler {
         status: info.status ?? "running",
         dependsOn: info.dependsOn ?? [],
         ownedPaths: info.ownedPaths ?? [],
+        directiveSummary: info.directiveSummary?.slice(0, 180),
         tokens: 0,
         startedAt: (info.status ?? "running") === "running" ? new Date().toISOString() : undefined,
         tools: [],
@@ -405,6 +407,7 @@ export class DagScheduler {
       if (info.status) node.status = info.status;
       if (info.dependsOn) node.dependsOn = info.dependsOn;
       if (info.ownedPaths) node.ownedPaths = info.ownedPaths;
+      if (info.directiveSummary) node.directiveSummary = info.directiveSummary.slice(0, 180);
       if (info.status === "running" && !node.startedAt) {
         node.startedAt = new Date().toISOString();
       }
@@ -429,6 +432,7 @@ export class DagScheduler {
     }
     if (currentActivity !== undefined) {
       node.currentActivity = currentActivity;
+      node.resultSummary = currentActivity.slice(0, 180);
     }
     const stillRunning = state.agents?.some((a) => a.status === "running");
     if (!stillRunning) {
@@ -515,8 +519,8 @@ export class DagScheduler {
       status,
     };
     state.activityLog.push(entry);
-    if (state.activityLog.length > 40) {
-      state.activityLog.splice(0, state.activityLog.length - 40);
+    if (state.activityLog.length > 180) {
+      state.activityLog.splice(0, state.activityLog.length - 180);
     }
     state.activeWorker = taskId;
     state.phaseDetail = summary.slice(0, 140);
@@ -622,8 +626,8 @@ export class DagScheduler {
               summary: formatted.slice(0, 180),
               status: mappedStatus,
             });
-            if (state.activityLog.length > 40) {
-              state.activityLog.splice(0, state.activityLog.length - 40);
+            if (state.activityLog.length > 180) {
+              state.activityLog.splice(0, state.activityLog.length - 180);
             }
           }
           state.activeWorker = taskId;
@@ -684,6 +688,31 @@ export class DagScheduler {
 
   getActiveState(): RunState | null {
     return this.activeState;
+  }
+
+  /** Load a saved run read-only for inspection in the Org-Flow UI (never starts execution). */
+  loadRunForView(runId: string): RunState | null {
+    if (this.isDriving) return this.activeState;
+    const state = readJsonSafe<RunState | null>(this.getStatePath(runId), null);
+    if (!state) return null;
+    this.activeState = state;
+    return state;
+  }
+
+  /** Clear the currently inspected idle/finished run so the UI returns to Recent Runs. */
+  clearActiveRunView(): void {
+    if (this.isDriving) return;
+    this.activeState = null;
+  }
+
+  /** Update Lead (planner/reviewer/acceptor) and Worker (BA/dev/fix) models dynamically. */
+  setModels(models: { leadModel?: string; workerModel?: string }): void {
+    if (models.leadModel?.trim()) {
+      this.options.reviewerModel = models.leadModel.trim();
+    }
+    if (models.workerModel?.trim()) {
+      this.options.workerModel = models.workerModel.trim();
+    }
   }
 
   isRunDriving(): boolean {
@@ -1279,6 +1308,7 @@ export class DagScheduler {
         model: workerModel,
         dependsOn: [],
         ownedPaths: ["read-only"],
+        directiveSummary: state.originalRequest.slice(0, 180),
         status: "running",
       });
       if (state.flowTier !== "small") {
@@ -1291,6 +1321,11 @@ export class DagScheduler {
           model: reviewerModel,
           dependsOn: [specTaskId],
           ownedPaths: ["read-only"],
+          directiveSummary: this.escCopy(
+            `Review spec round ${round} for ambiguity & testability`,
+            `Phản biện spec vòng ${round} (kiểm tra rõ ràng & kiểm thử)`,
+            `仕様案 r${round} の妥当性と検証可能性をレビュー`
+          ),
           status: "pending",
         });
       }
@@ -1365,6 +1400,11 @@ export class DagScheduler {
           model: reviewerModel,
           dependsOn: [specTaskId],
           ownedPaths: ["read-only"],
+          directiveSummary: this.escCopy(
+            `Review spec round ${round} for ambiguity & testability`,
+            `Phản biện spec vòng ${round} (kiểm tra rõ ràng & kiểm thử)`,
+            `仕様案 r${round} の妥当性と検証可能性をレビュー`
+          ),
           status: "running",
         });
         this.recordMilestone(state, "spawn", this.escCopy(
@@ -1531,6 +1571,11 @@ export class DagScheduler {
         model: plannerModel,
         dependsOn: state.agents?.filter((a) => a.waveIndex === 0).map((a) => a.id) || [],
         ownedPaths: ["plan.json"],
+        directiveSummary: this.escCopy(
+          "Split locked spec into conflict-free parallel task waves",
+          "Chia spec thành các đợt task song song không xung đột",
+          "確定 Spec を衝突なしの並列 Task DAG へ分割"
+        ),
         status: "running",
       });
       this.recordMilestone(state, "spawn", this.escCopy(
@@ -1617,6 +1662,7 @@ export class DagScheduler {
           model: tState.task.model,
           dependsOn: tState.task.dependsOn,
           ownedPaths: tState.task.ownedPaths,
+          directiveSummary: (tState.task.brief.split(/\r?\n/).find((l) => l.trim()) || tState.task.title).slice(0, 180),
           status: "pending",
         });
       }
@@ -1832,6 +1878,7 @@ export class DagScheduler {
         model: task.model || defaultWorkerModel,
         dependsOn: task.dependsOn,
         ownedPaths: task.ownedPaths,
+        directiveSummary: (task.brief.split(/\r?\n/).find((l) => l.trim()) || task.title).slice(0, 180),
         status: "running",
       });
       this.recordActivity(state, task.id, "info", `Executing task: ${task.title}`, "active", true);
@@ -2048,6 +2095,11 @@ export class DagScheduler {
         model: reviewerModel,
         dependsOn: [],
         ownedPaths: state.touchedFiles,
+        directiveSummary: this.escCopy(
+          `Convergent code review round ${round} (${state.touchedFiles.length} file(s))`,
+          `Review code vòng ${round} (${state.touchedFiles.length} file)`,
+          `コードレビュー r${round} (${state.touchedFiles.length} ファイル)`
+        ),
         status: "running",
       });
       this.recordMilestone(state, "spawn", this.escCopy(`Code Reviewer started (round ${round})`, `Code Reviewer đang kiểm tra (vòng ${round})`, `Code Reviewer 開始 (r${round})`));
@@ -2252,6 +2304,11 @@ export class DagScheduler {
       model: reviewerModel,
       dependsOn: [],
       ownedPaths: ["read-only"],
+      directiveSummary: this.escCopy(
+        "Final 3-tier acceptance against original request & evidence",
+        "Nghiệm thu tổng thể 3 tầng theo yêu cầu gốc & bằng chứng",
+        "元依頼と証跡に基づく 3 層最終受入判定"
+      ),
       status: "running",
     });
     this.recordMilestone(state, "spawn", this.escCopy("Approver running final acceptance check...", "Nghiệm thu đang kiểm tra tổng thể lần cuối...", "Final Acceptor が 3 層最終受入を実行中..."));

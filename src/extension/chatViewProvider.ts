@@ -640,19 +640,38 @@ export class GeminiChatViewProvider
         }
         case "orchestratorBootstrapSkills": {
           const res = this.orchestrator.bootstrapSkills();
+          const skillsState = this.buildSkillsStateSnapshot();
           this.postMessage({
             type: "skillsUpdated",
-            skillsState: this.buildSkillsStateSnapshot(),
+            skillsState,
           });
+          const fp = this.orchestrator.getSnapshot().fingerprint;
+          const stacksLabel = fp?.detectedStacks?.length ? ` (${fp.detectedStacks.join(", ")})` : "";
           const loc = this.getUiLocale();
           this.postMessage({
             type: "notify",
             level: "info",
-            message: loc === "vi"
-              ? `Cập nhật stack skill: tạo=${res.written.length}, đề xuất=${res.proposed.length}, bỏ qua=${res.skipped.length}`
-              : loc === "ja"
-              ? `Stack スキル更新: 作成=${res.written.length}, 提案=${res.proposed.length}, スキップ=${res.skipped.length}`
-              : `Stack skills updated: created=${res.written.length}, proposed=${res.proposed.length}, skipped=${res.skipped.length}`,
+            message:
+              loc === "vi"
+                ? `Đã đồng bộ kỹ năng${stacksLabel}: tạo mới ${res.written.length}, đề xuất ${res.proposed.length}, giữ nguyên ${res.skipped.length}.`
+                : loc === "ja"
+                ? `Stack スキルを同期しました${stacksLabel}: 作成 ${res.written.length}, 提案 ${res.proposed.length}, 維持 ${res.skipped.length}。`
+                : `Stack skills synced${stacksLabel}: created ${res.written.length}, proposed ${res.proposed.length}, unchanged ${res.skipped.length}.`,
+          });
+          break;
+        }
+        case "orchestratorViewRun": {
+          this.orchestrator.viewRun(msg.runId);
+          break;
+        }
+        case "orchestratorCloseRunView": {
+          this.orchestrator.closeRunView();
+          break;
+        }
+        case "orchestratorSetModels": {
+          await this.orchestrator.setModels({
+            leadModel: msg.leadModel,
+            workerModel: msg.workerModel,
           });
           break;
         }
@@ -899,8 +918,8 @@ export class GeminiChatViewProvider
           if (this.disposed) return;
         }
 
-        this.setStatus("starting", t(this.getUiLocale(), "phaseStarting"));
-        this.updatePhase("starting", t(this.getUiLocale(), "phaseStarting"));
+        this.setStatus("starting", t(this.getUiLocale(), "bootStep1"));
+        this.updatePhase("starting", t(this.getUiLocale(), "bootStep1"));
         const config = vscode.workspace.getConfiguration("geminiCliChat");
         const cliPath = config.get<string>("cliPath", "");
         const defaultApprovalMode = config.get<string>("defaultApprovalMode", "accept-edits");
@@ -1008,6 +1027,8 @@ export class GeminiChatViewProvider
           nextClient.dispose();
           return;
         }
+        this.setStatus("starting", t(this.getUiLocale(), "bootStep2"));
+        this.updatePhase("starting", t(this.getUiLocale(), "bootStep2"));
         const initRes = await nextClient.initialize();
         if (this.disposed || this.client !== nextClient) {
           nextClient.dispose();
@@ -1017,6 +1038,8 @@ export class GeminiChatViewProvider
           `[ACP] 初期化完了 v${initRes.agentInfo?.version ?? "不明"}`
         );
 
+        this.setStatus("starting", t(this.getUiLocale(), "bootStep3"));
+        this.updatePhase("starting", t(this.getUiLocale(), "bootStep3"));
         const sessionRes = await nextClient.newSession(cwd);
         if (this.disposed || this.client !== nextClient) {
           nextClient.dispose();
@@ -3368,13 +3391,28 @@ export class GeminiChatViewProvider
 
     <main class="timeline" id="timeline">
       <div class="empty-state" id="emptyState">
-        <div class="empty-sparkle">✦</div>
-        <h3>${t(locale, "appTitle")}</h3>
-        <p data-i18n-html="emptyDescHtml">${t(locale, "emptyDescHtml")}</p>
-        <div class="empty-chips">
-          <button class="quick-chip" id="chipOverview" data-i18n="chipOverview" data-i18n-prompt="chipOverviewPrompt" data-prompt="${t(locale, "chipOverviewPrompt")}">${t(locale, "chipOverview")}</button>
-          <button class="quick-chip" data-prompt="/usage" data-i18n="chipUsage">${t(locale, "chipUsage")}</button>
-          <button class="quick-chip" data-prompt="/help" data-i18n="chipHelp">${t(locale, "chipHelp")}</button>
+        <div class="empty-ready-view${this.status === "ready" ? "" : " hidden"}" id="emptyReadyView">
+          <div class="empty-sparkle">✦</div>
+          <h3>${t(locale, "appTitle")}</h3>
+          <p data-i18n-html="emptyDescHtml">${t(locale, "emptyDescHtml")}</p>
+          <div class="empty-chips">
+            <button class="quick-chip" id="chipOverview" data-i18n="chipOverview" data-i18n-prompt="chipOverviewPrompt" data-prompt="${t(locale, "chipOverviewPrompt")}">${t(locale, "chipOverview")}</button>
+            <button class="quick-chip" data-prompt="/usage" data-i18n="chipUsage">${t(locale, "chipUsage")}</button>
+            <button class="quick-chip" data-prompt="/help" data-i18n="chipHelp">${t(locale, "chipHelp")}</button>
+          </div>
+        </div>
+        <div class="empty-boot-view${this.status === "ready" ? " hidden" : ""}" id="emptyBootView" role="status" aria-live="polite">
+          <div class="boot-card-head">
+            <span class="boot-spinner" id="bootCardSpinner" aria-hidden="true"></span>
+            <span class="boot-card-title" id="bootCardTitle">${t(locale, "bootCardTitle")}</span>
+          </div>
+          <div class="boot-card-step" id="bootCardStep">${t(locale, "bootStep1")}</div>
+          <div class="boot-progress-track" id="bootCardProgress"><span class="boot-progress-bar"></span></div>
+          <div class="boot-card-hint" id="bootCardHint">${t(locale, "bootCardTeamHint")}</div>
+          <div class="boot-card-actions">
+            <button type="button" class="mini-btn" id="btnBootSwitchTeam">${t(locale, "bootSwitchTeamBtn")}</button>
+            <button type="button" class="mini-btn settings-primary-btn hidden" id="btnBootRetry">${t(locale, "bootRetryBtn")}</button>
+          </div>
         </div>
       </div>
     </main>
@@ -3395,6 +3433,11 @@ export class GeminiChatViewProvider
       <div class="harness-dock-slot hidden" id="checkpointDockSlot"></div>
       <div class="queue-tray hidden" id="queueTray"></div>
       <div class="composer-card" id="composerCard">
+        <div class="boot-pending-bar hidden" id="bootPendingBar">
+          <span class="boot-spinner is-sm" aria-hidden="true"></span>
+          <span class="boot-pending-text" id="bootPendingText"></span>
+          <button type="button" class="mini-btn" id="btnCancelBootPending">${t(locale, "bootCancelPendingBtn")}</button>
+        </div>
         <div class="attachment-tray hidden" id="attachmentTray"></div>
 
         <textarea
@@ -3424,6 +3467,24 @@ export class GeminiChatViewProvider
                 <svg class="select-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
               </button>
               <div class="mode-menu align-left hidden" id="modelMenu" role="listbox" data-i18n-aria="modelMenuHeader" aria-label="${t(locale, "modelMenuHeader")}"></div>
+            </div>
+
+            <div class="mode-picker-wrap team-model-picker-wrap hidden" id="teamLeadModelWrap">
+              <button type="button" class="mode-picker-btn model-picker-btn" id="teamLeadModelBtn" aria-haspopup="listbox" aria-expanded="false" data-i18n-title="teamLeadModelTitle" title="${t(locale, "teamLeadModelTitle")}">
+                <span class="team-model-tag is-lead" data-i18n="teamLeadModelTag">${t(locale, "teamLeadModelTag")}</span>
+                <span class="picker-label" id="teamLeadModelLabel">Neon (Medium)</span>
+                <svg class="select-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+              </button>
+              <div class="mode-menu align-left hidden" id="teamLeadModelMenu" role="listbox" data-i18n-aria="teamLeadModelHeader" aria-label="${t(locale, "teamLeadModelHeader")}"></div>
+            </div>
+
+            <div class="mode-picker-wrap team-model-picker-wrap hidden" id="teamWorkerModelWrap">
+              <button type="button" class="mode-picker-btn model-picker-btn" id="teamWorkerModelBtn" aria-haspopup="listbox" aria-expanded="false" data-i18n-title="teamWorkerModelTitle" title="${t(locale, "teamWorkerModelTitle")}">
+                <span class="team-model-tag is-worker" data-i18n="teamWorkerModelTag">${t(locale, "teamWorkerModelTag")}</span>
+                <span class="picker-label" id="teamWorkerModelLabel">Helium (High)</span>
+                <svg class="select-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+              </button>
+              <div class="mode-menu align-left hidden" id="teamWorkerModelMenu" role="listbox" data-i18n-aria="teamWorkerModelHeader" aria-label="${t(locale, "teamWorkerModelHeader")}"></div>
             </div>
 
             <div class="mode-picker-wrap" id="langPickerWrap">
@@ -3477,17 +3538,35 @@ export class GeminiChatViewProvider
         </div>
         <div class="process-bar-right">
           <button type="button" class="icon-btn quota-btn" id="btnQuota" data-i18n-aria="quotaTitle" aria-label="${t(locale, "quotaTitle")}">
-            <span class="quota-ring-wrap" id="quotaCtxWrap" data-tooltip="${t(locale, "quotaCtxTooltip", { pct: 0 })}">
-              <svg class="quota-ring" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                <circle class="quota-ring-track" cx="12" cy="12" r="9"></circle>
-                <circle class="quota-ring-progress" id="quotaCtxRing" cx="12" cy="12" r="9"></circle>
-              </svg>
+            <span class="quota-group" aria-label="Gemini quota">
+              <span class="quota-group-tag is-gem">G</span>
+              <span class="quota-ring-wrap" id="quotaGem5hWrap" data-tooltip="Gemini 5h: ...">
+                <svg class="quota-ring" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <circle class="quota-pie-track" cx="12" cy="12" r="9.5"></circle>
+                  <circle class="quota-pie-progress is-gem-5h is-muted" id="quotaGem5hFill" cx="12" cy="12" r="4.75" stroke-dasharray="29.85" stroke-dashoffset="29.85"></circle>
+                </svg>
+              </span>
+              <span class="quota-ring-wrap" id="quotaGem1wWrap" data-tooltip="Gemini 1w: ...">
+                <svg class="quota-ring" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <circle class="quota-ring-track" cx="12" cy="12" r="8.5"></circle>
+                  <circle class="quota-ring-progress is-gem-1w is-muted" id="quotaGem1wRing" cx="12" cy="12" r="8.5" stroke-dasharray="53.41" stroke-dashoffset="53.41"></circle>
+                </svg>
+              </span>
             </span>
-            <span class="quota-ring-wrap" id="quotaDailyWrap" data-tooltip="${t(locale, "quotaDailyTooltip", { pct: 0 })}">
-              <svg class="quota-ring" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                <circle class="quota-ring-track" cx="12" cy="12" r="9"></circle>
-                <circle class="quota-ring-progress" id="quotaDailyRing" cx="12" cy="12" r="9"></circle>
-              </svg>
+            <span class="quota-group" aria-label="Claude quota">
+              <span class="quota-group-tag is-cla">C</span>
+              <span class="quota-ring-wrap" id="quotaCla5hWrap" data-tooltip="Claude 5h: ...">
+                <svg class="quota-ring" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <circle class="quota-pie-track" cx="12" cy="12" r="9.5"></circle>
+                  <circle class="quota-pie-progress is-cla-5h is-muted" id="quotaCla5hFill" cx="12" cy="12" r="4.75" stroke-dasharray="29.85" stroke-dashoffset="29.85"></circle>
+                </svg>
+              </span>
+              <span class="quota-ring-wrap" id="quotaCla1wWrap" data-tooltip="Claude 1w: ...">
+                <svg class="quota-ring" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <circle class="quota-ring-track" cx="12" cy="12" r="8.5"></circle>
+                  <circle class="quota-ring-progress is-cla-1w is-muted" id="quotaCla1wRing" cx="12" cy="12" r="8.5" stroke-dasharray="53.41" stroke-dashoffset="53.41"></circle>
+                </svg>
+              </span>
             </span>
           </button>
           <button type="button" class="process-action-btn danger hidden" id="btnForceStopAll" data-i18n="forceStopBtn" data-i18n-title="forceStopBtnTitle" title="${t(locale, "forceStopBtnTitle")}">${t(locale, "forceStopBtn")}</button>

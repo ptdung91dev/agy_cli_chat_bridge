@@ -26,11 +26,29 @@ const TERMINAL_OR_PAUSED_STAGES = new Set<RunStage>([
   "PAUSED_QUOTA",
 ]);
 
+const LEAD_NODE_ID = "__lead__";
+
+const SVG = {
+  personLead: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="4.6" r="2.3"></circle><path d="M3.2 13.5c.3-2.6 2.1-4.1 4.8-4.1s4.5 1.5 4.8 4.1"></path><path d="M8 9.4l-.8 1.6.8 1.4.8-1.4-.8-1.6z" fill="currentColor" stroke="none"></path></svg>`,
+  personWorker: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="4.8" r="2.3"></circle><path d="M3.4 13.5c.3-2.5 2-4 4.6-4s4.3 1.5 4.6 4"></path></svg>`,
+  graph: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="5.5" y="1.8" width="5" height="3.2" rx="0.8"></rect><rect x="1.5" y="11" width="5" height="3.2" rx="0.8"></rect><rect x="9.5" y="11" width="5" height="3.2" rx="0.8"></rect><path d="M8 5v3M4 11V8h8v3"></path></svg>`,
+  term: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6.5 8L3 11.5M8 11.5h5"></path></svg>`,
+  play: `<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 3.2L12.5 8L4.5 12.8V3.2Z"></path></svg>`,
+  stop: `<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"></rect></svg>`,
+  star: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4L8 11.3 4.4 13.2l.7-4-2.9-2.8 4-.6L8 2.2z"></path></svg>`,
+  refresh: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.4-3.5L13.5 6"></path><path d="M13.5 3v3h-3"></path></svg>`,
+  arrowLeft: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8L10 12.5"></path><path d="M6 8h7"></path></svg>`,
+  check: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"></path></svg>`,
+  cross: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path></svg>`,
+  circle: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="4.8"></circle></svg>`,
+  chev: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"></path></svg>`,
+  alert: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2L14 13H2L8 2.2Z"></path><path d="M8 6.5v3M8 11.2h.01"></path></svg>`,
+};
+
 function isStageRunning(stage: RunStage | undefined): boolean {
   return Boolean(stage) && !TERMINAL_OR_PAUSED_STAGES.has(stage!);
 }
 
-/** Derive active pipeline step index accurately even when paused/waiting/stopped. */
 function getPipelineStepIndex(run: RunState): number {
   switch (run.stage) {
     case "G0_INTAKE":
@@ -57,26 +75,6 @@ function getPipelineStepIndex(run: RunState): number {
   }
 }
 
-function getRoleAvatar(role: HarnessAgentNode["role"]): string {
-  switch (role) {
-    case "spec_writer":
-      return "📋";
-    case "spec_reviewer":
-      return "🔎";
-    case "planner":
-      return "🗂";
-    case "tester":
-      return "🧪";
-    case "code_reviewer":
-      return "👀";
-    case "acceptor":
-      return "✅";
-    case "worker":
-    default:
-      return "💻";
-  }
-}
-
 function getRoleLabelKey(role: HarnessAgentNode["role"]): UiMessageKey {
   switch (role) {
     case "spec_writer":
@@ -94,24 +92,6 @@ function getRoleLabelKey(role: HarnessAgentNode["role"]): UiMessageKey {
     case "worker":
     default:
       return "harnessRoleWorker";
-  }
-}
-
-function getStatusLabelKey(status: HarnessAgentNode["status"]): UiMessageKey {
-  switch (status) {
-    case "running":
-      return "harnessStatusRunning";
-    case "completed":
-      return "harnessStatusDone";
-    case "failed":
-      return "harnessStatusFailed";
-    case "stopped":
-      return "harnessStatusStopped";
-    case "needs_coordinator":
-      return "harnessStatusNeedsCoord";
-    case "pending":
-    default:
-      return "harnessStatusPending";
   }
 }
 
@@ -170,26 +150,224 @@ function summarizeEscalation(message: string): string {
   return cleaned.length > 120 ? `${cleaned.slice(0, 120)}…` : cleaned;
 }
 
+function nodeStatusClass(status: HarnessAgentNode["status"]): string {
+  switch (status) {
+    case "completed":
+      return "done";
+    case "running":
+      return "running";
+    case "failed":
+    case "needs_coordinator":
+      return "failed";
+    case "stopped":
+      return "stopped";
+    case "pending":
+    default:
+      return "pending";
+  }
+}
+
+interface GraphEdge {
+  from: string;
+  to: string;
+  type: "directive" | "result" | "flow" | "error" | "pending";
+  lane?: "left" | "right" | "left-in" | "right-in";
+  label?: string;
+  anim?: boolean;
+}
+
+function buildDynamicEdges(run: RunState, tiers: HarnessAgentNode[][], locale: UiLocale): GraphEdge[] {
+  const agents = run.agents || [];
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const edges: GraphEdge[] = [];
+  const posInTier = new Map<string, { tierIdx: number; colIdx: number; totalCols: number }>();
+
+  tiers.forEach((row, tierIdx) => {
+    row.forEach((node, colIdx) => {
+      posInTier.set(node.id, { tierIdx, colIdx, totalCols: row.length });
+    });
+  });
+
+  const laneFor = (id: string, isIn: boolean): "left" | "right" | "left-in" | "right-in" => {
+    const pos = posInTier.get(id);
+    const rightSide = pos ? pos.colIdx >= Math.ceil(pos.totalCols / 2) : false;
+    if (isIn) return rightSide ? "right-in" : "left-in";
+    return rightSide ? "right" : "left";
+  };
+
+  const addedFlow = new Set<string>();
+  const addFlow = (from: string, to: string, type: GraphEdge["type"], label?: string) => {
+    const key = `${from}->${to}`;
+    if (addedFlow.has(key)) return;
+    addedFlow.add(key);
+    edges.push({ from, to, type, label });
+  };
+
+  // Vertical dependency edges (dependsOn, or link adjacent waves when none exist)
+  tiers.forEach((row, tierIdx) => {
+    const prevRow = tierIdx > 0 ? tiers[tierIdx - 1] : null;
+    for (const node of row) {
+      const realDeps = (node.dependsOn || []).filter((depId) => byId.has(depId));
+      if (realDeps.length > 0) {
+        for (const depId of realDeps) {
+          const depNode = byId.get(depId)!;
+          const type: GraphEdge["type"] =
+            depNode.status === "completed"
+              ? "flow"
+              : depNode.status === "failed" || depNode.status === "needs_coordinator"
+              ? "error"
+              : "pending";
+          const label =
+            type === "pending"
+              ? locale === "vi"
+                ? "Chờ"
+                : locale === "ja"
+                ? "待機"
+                : "Wait"
+              : type === "error"
+              ? locale === "vi"
+                ? "Lỗi"
+                : locale === "ja"
+                ? "失敗"
+                : "Fail"
+              : "";
+          addFlow(depId, node.id, type, label);
+        }
+      } else if (prevRow && prevRow.length > 0) {
+        const src = prevRow[Math.min(0, prevRow.length - 1)];
+        const type: GraphEdge["type"] =
+          src.status === "completed"
+            ? "flow"
+            : src.status === "failed" || src.status === "needs_coordinator"
+            ? "error"
+            : "pending";
+        addFlow(src.id, node.id, type);
+      }
+    }
+  });
+
+  // Hub edges between Tech Lead and active / failed / needs_coordinator / last-tier completed nodes
+  for (const node of agents) {
+    if (node.status === "running") {
+      edges.push({
+        from: LEAD_NODE_ID,
+        to: node.id,
+        type: "directive",
+        lane: laneFor(node.id, true),
+        label: locale === "vi" ? "↓ Chỉ thị" : locale === "ja" ? "↓ 指示" : "↓ Run",
+        anim: true,
+      });
+    } else if (node.status === "failed" || node.status === "needs_coordinator") {
+      edges.push({
+        from: node.id,
+        to: LEAD_NODE_ID,
+        type: "error",
+        lane: laneFor(node.id, false),
+        label:
+          node.status === "needs_coordinator"
+            ? locale === "vi"
+              ? "! Duyệt"
+              : locale === "ja"
+              ? "! 承認"
+              : "! Ask"
+            : locale === "vi"
+            ? "✕ Lỗi"
+            : locale === "ja"
+            ? "✕ 失敗"
+            : "✕ Err",
+      });
+    } else if (node.status === "completed") {
+      const pos = posInTier.get(node.id);
+      const isKeyMilestone =
+        node.role === "spec_writer" ||
+        node.role === "spec_reviewer" ||
+        node.role === "acceptor" ||
+        node.role === "code_reviewer" ||
+        (pos && pos.tierIdx === tiers.length - 1);
+      if (isKeyMilestone) {
+        edges.push({
+          from: node.id,
+          to: LEAD_NODE_ID,
+          type: "result",
+          lane: laneFor(node.id, false),
+          label: locale === "vi" ? "↑ KQ" : locale === "ja" ? "↑ 結果" : "↑ Done",
+        });
+      }
+    }
+  }
+
+  return edges;
+}
+
 export function createHarnessPanelController(deps: HarnessInlineDeps) {
   const topBadge = document.getElementById("harnessStatusDot");
   const dockSlot = document.getElementById("harnessDockSlot");
   let latest: OrchestratorDashboardSnapshot | null = null;
   let cardEl: HTMLElement | null = null;
-  let milestonesExpanded = false;
-  const expandedDeskIds = new Set<string>();
+  let subView: "graph" | "console" = "graph";
+  let consoleFilter = "ALL";
+  let promptOpen = false;
+  let selectedNodeId: string = LEAD_NODE_ID;
   let elapsedTimerId: number | null = null;
+  let resizeObs: ResizeObserver | null = null;
   let lastRunIdRendered: string | null = null;
   let forceShowWhenIdle = false;
+  let lastRenderedEdges: GraphEdge[] = [];
+  let noticeText = "";
+  let noticeLevel: "info" | "warn" | "error" = "info";
+  let noticeTimerId: number | null = null;
+
+  function showNotice(message: string, level: "info" | "warn" | "error" = "info"): void {
+    noticeText = message;
+    noticeLevel = level;
+    if (noticeTimerId !== null) {
+      clearTimeout(noticeTimerId);
+    }
+    noticeTimerId = window.setTimeout(() => {
+      noticeText = "";
+      noticeTimerId = null;
+      render();
+    }, 4500);
+    render();
+  }
+
+  function formatStageBadge(stage: RunStage, locale: UiLocale): { label: string; cls: string } {
+    if (stage === "COMPLETED") {
+      return { label: locale === "vi" ? "Hoàn thành" : locale === "ja" ? "完了" : "Completed", cls: "is-done" };
+    }
+    if (stage === "FAILED") {
+      return { label: locale === "vi" ? "Gặp lỗi" : locale === "ja" ? "失敗" : "Failed", cls: "is-err" };
+    }
+    if (stage === "STOPPED") {
+      return { label: locale === "vi" ? "Đã dừng" : locale === "ja" ? "停止" : "Stopped", cls: "is-warn" };
+    }
+    if (stage === "WAITING_USER") {
+      return { label: locale === "vi" ? "Chờ duyệt" : locale === "ja" ? "承認待ち" : "Waiting", cls: "is-warn" };
+    }
+    if (stage === "PAUSED_QUOTA") {
+      return { label: locale === "vi" ? "Hết hạn mức" : locale === "ja" ? "上限停止" : "Quota", cls: "is-warn" };
+    }
+    if (stage === "PAUSED_RESOURCE") {
+      return { label: locale === "vi" ? "Thiếu tài nguyên" : locale === "ja" ? "リソース待ち" : "Resource", cls: "is-warn" };
+    }
+    return { label: locale === "vi" ? "Đang dở" : locale === "ja" ? "途中" : "Paused", cls: "is-warn" };
+  }
+
+  function formatShortDate(iso: string, locale: UiLocale): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const tag = locale === "vi" ? "vi-VN" : locale === "ja" ? "ja-JP" : "en-US";
+    return d.toLocaleString(tag, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  }
 
   function ensureCardMounted(): HTMLElement {
     if (!cardEl || !deps.timeline.contains(cardEl)) {
       cardEl = document.createElement("section");
       cardEl.id = "harnessTimelineCard";
-      cardEl.className = "h-flat-root";
+      cardEl.className = "h-flat-root h-flow-root";
       cardEl.setAttribute("aria-label", "Team AI");
       deps.timeline.appendChild(cardEl);
     }
-    deps.emptyState.classList.add("hidden");
     return cardEl;
   }
 
@@ -215,7 +393,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         }
         const elapsedEl = cardEl?.querySelector<HTMLElement>("[data-h-elapsed]");
         if (elapsedEl) {
-          elapsedEl.textContent = formatDuration(activeRun.createdAt);
+          elapsedEl.textContent = `${formatDuration(activeRun.createdAt)} · ${formatShortTokens(activeRun.usage.totalTokens)}`;
         }
         cardEl?.querySelectorAll<HTMLElement>("[data-h-agent-elapsed]").forEach((el) => {
           const agentId = el.dataset.hAgentElapsed;
@@ -240,7 +418,129 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     render();
   }
 
-  function buildPipelineHtml(run: RunState, locale: UiLocale): string {
+  function drawEdges(): void {
+    const stage = cardEl?.querySelector<HTMLElement>("#hGraphStage");
+    const svg = cardEl?.querySelector<SVGSVGElement>("#hGraphSvg");
+    if (!stage || !svg) return;
+
+    const stRect = stage.getBoundingClientRect();
+    const W = stRect.width;
+    const H = stRect.height;
+    if (W <= 0 || H <= 0) return;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+    const rectOf = (id: string) => {
+      const el = stage.querySelector<HTMLElement>(`[data-h-node="${CSS.escape(id)}"]`);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return {
+        l: r.left - stRect.left,
+        r: r.right - stRect.left,
+        t: r.top - stRect.top,
+        b: r.bottom - stRect.top,
+        cx: r.left - stRect.left + r.width / 2,
+        cy: r.top - stRect.top + r.height / 2,
+      };
+    };
+
+    const COLORS: Record<GraphEdge["type"], string> = {
+      directive: "#4da3ff",
+      result: "#6ec890",
+      flow: "#6ec890",
+      error: "#f07864",
+      pending: "#71717d",
+    };
+
+    let defs = `<defs>`;
+    (Object.entries(COLORS) as Array<[GraphEdge["type"], string]>).forEach(([k, col]) => {
+      defs += `<marker id="h-arr-${k}" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M1 1.2L7 4L1 6.8z" fill="${col}"></path></marker>`;
+    });
+    defs += `</defs>`;
+
+    let out = defs;
+    const laneOffsetLeft = new Map<string, number>();
+    const laneOffsetRight = new Map<string, number>();
+
+    lastRenderedEdges.forEach((e) => {
+      const a = rectOf(e.from);
+      const b = rectOf(e.to);
+      if (!a || !b) return;
+
+      const col = COLORS[e.type];
+      const isRelated = !selectedNodeId || e.from === selectedNodeId || e.to === selectedNodeId;
+      const cls = isRelated ? "h-edge-group is-hi" : "h-edge-group is-dim";
+      let d = "";
+      let lx = 0;
+      let ly = 0;
+
+      if (e.lane === "left") {
+        const idx = laneOffsetLeft.size;
+        laneOffsetLeft.set(`${e.from}->${e.to}`, idx);
+        const xBus = Math.max(4, 6 + (idx % 2) * 3);
+        d = `M ${a.l} ${a.cy} L ${xBus} ${a.cy} L ${xBus} ${b.cy} L ${b.l - 2} ${b.cy}`;
+        lx = xBus + 24;
+        ly = a.cy - 9;
+      } else if (e.lane === "right") {
+        const idx = laneOffsetRight.size;
+        laneOffsetRight.set(`${e.from}->${e.to}`, idx);
+        const xBus = Math.min(W - 4, W - 6 - (idx % 2) * 3);
+        d = `M ${a.r} ${a.cy} L ${xBus} ${a.cy} L ${xBus} ${b.cy} L ${b.r + 2} ${b.cy}`;
+        lx = xBus - 24;
+        ly = a.cy - 9;
+      } else if (e.lane === "left-in") {
+        const xBus = 13;
+        d = `M ${a.l + 10} ${a.b} L ${a.l + 10} ${a.b + 7} L ${xBus} ${a.b + 7} L ${xBus} ${b.cy - 5} L ${b.l - 2} ${b.cy - 5}`;
+        lx = xBus + 26;
+        ly = b.cy - 14;
+      } else if (e.lane === "right-in") {
+        const xBus = W - 13;
+        d = `M ${a.r - 10} ${a.b} L ${a.r - 10} ${a.b + 7} L ${xBus} ${a.b + 7} L ${xBus} ${b.cy - 5} L ${b.r + 2} ${b.cy - 5}`;
+        lx = xBus - 26;
+        ly = b.cy - 14;
+      } else if (Math.abs(a.cy - b.cy) < 12) {
+        if (a.cx < b.cx) {
+          d = `M ${a.r} ${a.cy} L ${b.l - 2} ${b.cy}`;
+          lx = (a.r + b.l) / 2;
+        } else {
+          d = `M ${a.l} ${a.cy} L ${b.r + 2} ${b.cy}`;
+          lx = (a.l + b.r) / 2;
+        }
+        ly = a.cy - 9;
+      } else {
+        const midY = (a.b + b.t) / 2;
+        d = `M ${a.cx} ${a.b} L ${a.cx} ${midY} L ${b.cx} ${midY} L ${b.cx} ${b.t - 2}`;
+        lx = (a.cx + b.cx) / 2;
+        ly = midY;
+      }
+
+      const dashed = e.type === "pending" || e.type === "error";
+      const sw = e.type === "directive" || e.type === "error" ? 1.5 : 1.2;
+      out += `<g class="${cls}">`;
+      out += `<path d="${d}" fill="none" stroke="${col}" stroke-width="${sw}"${dashed ? ' stroke-dasharray="4 3"' : ""}${e.anim ? ' class="h-edge-anim"' : ""} marker-end="url(#h-arr-${e.type})"></path>`;
+      const showLabel = Boolean(e.label) && (isRelated || e.type === "directive" || e.type === "error");
+      if (showLabel && e.label) {
+        const padW = Math.max(40, e.label.length * 6.2 + 12);
+        out += `<rect x="${lx - padW / 2}" y="${ly - 8}" width="${padW}" height="16" rx="3" fill="var(--vscode-editor-background, #141416)" stroke="${col}" stroke-width="0.9"></rect>`;
+        out += `<text x="${lx}" y="${ly + 3.5}" text-anchor="middle" fill="${col}" font-size="10.5" font-family="var(--ag-mono, monospace)" font-weight="600">${escapeHtml(e.label)}</text>`;
+      }
+      out += `</g>`;
+    });
+
+    svg.innerHTML = out;
+  }
+
+  function attachResizeObserver(): void {
+    if (resizeObs) {
+      resizeObs.disconnect();
+      resizeObs = null;
+    }
+    const stage = cardEl?.querySelector<HTMLElement>("#hGraphStage");
+    if (!stage || typeof ResizeObserver === "undefined") return;
+    resizeObs = new ResizeObserver(() => drawEdges());
+    resizeObs.observe(stage);
+  }
+
+  function buildPipelineStripHtml(run: RunState, locale: UiLocale): string {
     const steps = [
       t(locale, "harnessStepSpec"),
       t(locale, "harnessStepPlan"),
@@ -249,120 +549,251 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     ];
     const activeIdx = getPipelineStepIndex(run);
     const doneAll = run.stage === "COMPLETED";
+    const isErrStage = run.stage === "FAILED" || run.stage === "STOPPED";
 
     return `
-      <div class="h-flat-pipe" title="${escapeHtml(run.stage)}">
+      <div class="h-pipe-strip" title="${escapeHtml(run.stage)}">
         ${steps
           .map((label, idx) => {
             const isDone = doneAll || activeIdx > idx;
             const isActive = !doneAll && activeIdx === idx && isStageRunning(run.stage);
-            const isPausedHere = !doneAll && activeIdx === idx && !isStageRunning(run.stage);
-            const cls = isDone ? "is-done" : isActive ? "is-active" : isPausedHere ? "is-paused" : "";
-            const marker = isDone ? "✓" : isActive ? "●" : isPausedHere ? "◐" : "○";
-            return `<span class="h-fp-step ${cls}">${marker} ${escapeHtml(label)}</span>`;
+            const isErrHere = !doneAll && activeIdx === idx && !isStageRunning(run.stage);
+            const cls = isDone
+              ? "is-done"
+              : isActive
+              ? "is-active"
+              : isErrHere
+              ? isErrStage
+                ? "is-err"
+                : "is-paused"
+              : "";
+            return `<span class="h-pipe-step ${cls}">${escapeHtml(label)}</span>`;
           })
-          .join(`<span class="h-fp-sep">›</span>`)}
+          .join(`<span class="h-pipe-sep">→</span>`)}
       </div>`;
   }
 
-  function buildDeskTileHtml(
-    node: HarnessAgentNode,
-    runId: string,
-    locale: UiLocale
-  ): string {
-    const roleLabel = t(locale, getRoleLabelKey(node.role));
-    const statusLabel = t(locale, getStatusLabelKey(node.status));
-    const dur = formatDuration(node.startedAt, node.finishedAt);
-    const shortModel = node.model ? node.model.replace(/^gemini-/, "") : "";
-    const isNodeRunning = node.status === "running";
-    const isExpanded = expandedDeskIds.has(node.id);
-    const subHint = node.currentActivity || (node.dependsOn.length > 0 ? t(locale, "harnessWaitsFor", { deps: node.dependsOn.join(", ") }) : "");
+  function buildLeadNodeHtml(run: RunState, locale: UiLocale, running: boolean): string {
+    const isSel = selectedNodeId === LEAD_NODE_ID;
+    const st = running
+      ? "running"
+      : run.stage === "COMPLETED"
+      ? "done"
+      : run.stage === "FAILED" || run.stage === "STOPPED"
+      ? "failed"
+      : "pending";
+    const stIco =
+      st === "running"
+        ? `<span class="h-spinner"></span>`
+        : st === "done"
+        ? SVG.check
+        : st === "failed"
+        ? SVG.cross
+        : SVG.circle;
+    const durText = `${formatDuration(run.createdAt, running ? undefined : run.updatedAt)} · ${formatShortTokens(run.usage.totalTokens)}`;
+    const tagText = locale === "vi" ? "TỔNG" : locale === "ja" ? "統括" : "LEAD";
 
     return `
-      <div class="org-tile st-${escapeHtml(node.status)}${isExpanded ? " is-open" : ""}" data-h-tile-id="${escapeHtml(node.id)}">
-        <button type="button" class="org-tile-main" data-h-toggle-desk="${escapeHtml(node.id)}" title="${escapeHtml(`${roleLabel} (${node.id})${subHint ? `: ${subHint}` : ""}`)}">
-          <span class="org-tile-ico">${isNodeRunning ? `<span class="active-model-spinner"></span>` : getRoleAvatar(node.role)}</span>
-          <span class="org-tile-body">
-            <span class="org-tile-row1">
-              <span class="org-tile-name">${escapeHtml(roleLabel)}</span>
-              <span class="org-tile-id">${escapeHtml(node.id)}</span>
-              ${
-                isNodeRunning && (shortModel || node.pid)
-                  ? `<span class="org-tile-cli">${escapeHtml([shortModel, node.pid ? `PID ${node.pid}` : ""].filter(Boolean).join(" · "))}</span>`
-                  : ""
-              }
-              <span class="h-agent-status st-${escapeHtml(node.status)}">${escapeHtml(statusLabel)}</span>
-            </span>
-            <span class="org-tile-row2">
-              <span class="org-tile-act">${escapeHtml(subHint || "-")}</span>
-              ${dur ? `<span class="org-tile-dur"${isNodeRunning ? ` data-h-agent-elapsed="${escapeHtml(node.id)}"` : ""}>${escapeHtml(dur)}</span>` : ""}
-            </span>
+      <button type="button" class="h-node-box is-master st-${st}${isSel ? " is-selected" : ""}" data-h-node="${LEAD_NODE_ID}">
+        <span class="h-person-ico">${SVG.personLead}</span>
+        <span class="h-node-body">
+          <span class="h-node-top">
+            <span class="h-node-name">${escapeHtml(t(locale, "harnessCoordLabel"))}</span>
+            <span class="h-node-tag">${escapeHtml(tagText)}</span>
+            <span class="h-node-st st-${st}">${stIco}</span>
           </span>
-        </button>
-        ${
-          isExpanded
-            ? `
-          <div class="org-tile-detail">
-            <div class="h-agent-meta">
-              ${node.pid ? `<span>PID ${node.pid}</span>` : ""}
-              ${shortModel ? `<span>${escapeHtml(shortModel)}</span>` : ""}
-              ${node.tokens > 0 ? `<span>${escapeHtml(formatShortTokens(node.tokens))} tok</span>` : ""}
-              ${node.ownedPaths.length > 0 ? `<span>🔒 ${escapeHtml(node.ownedPaths.join(", "))}</span>` : ""}
-            </div>
-            <div class="h-agent-actions">
-              <button type="button" class="h-mini-link" data-h-open-file="reports/${escapeHtml(node.id)}.ndjson" data-h-run-id="${escapeHtml(runId)}">${escapeHtml(t(locale, "harnessViewLogBtn"))}</button>
-              ${isNodeRunning ? `<button type="button" class="h-mini-link is-danger" data-h-stop-worker="${escapeHtml(node.id)}" data-h-run-id="${escapeHtml(runId)}">${escapeHtml(t(locale, "harnessStopWorkerBtn"))}</button>` : ""}
-            </div>
-            ${
-              node.tools.length > 0
-                ? `<div class="h-tool-list">${node.tools
-                    .slice(-8)
-                    .reverse()
-                    .map((tl) => {
-                      const icon = tl.status === "done" ? "✓" : tl.status === "error" ? "✕" : "⠋";
-                      const targetTxt = tl.target ? `: ${tl.target}` : "";
-                      const durTxt = tl.durationSec !== undefined ? ` (${tl.durationSec}s)` : "";
-                      return `<div class="h-tool-row st-${escapeHtml(tl.status)}"><span class="h-tool-icon">${icon}</span><span class="h-tool-text">${escapeHtml(`${tl.name}${targetTxt}${durTxt}`)}</span></div>`;
-                    })
-                    .join("")}</div>`
-                : ""
-            }
-          </div>`
-            : ""
-        }
+          <span class="h-node-bot">
+            <span class="h-node-cmd" title="${escapeHtml(getCoordinatorStatusLine(run, locale))}">${escapeHtml(getCoordinatorStatusLine(run, locale))}</span>
+            <span class="h-node-dur"${running ? " data-h-elapsed" : ""}>${escapeHtml(durText)}</span>
+          </span>
+        </span>
+      </button>`;
+  }
+
+  function buildAgentNodeHtml(node: HarnessAgentNode, locale: UiLocale): string {
+    const st = nodeStatusClass(node.status);
+    const isSel = selectedNodeId === node.id;
+    const isNodeRunning = node.status === "running";
+    const stIco = isNodeRunning
+      ? `<span class="h-spinner"></span>`
+      : node.status === "completed"
+      ? SVG.check
+      : node.status === "failed" || node.status === "needs_coordinator"
+      ? SVG.cross
+      : SVG.circle;
+    const roleLabel = t(locale, getRoleLabelKey(node.role));
+    const dur = formatDuration(node.startedAt, node.finishedAt);
+    const cmdText =
+      node.currentActivity ||
+      (node.dependsOn.length > 0 ? t(locale, "harnessWaitsFor", { deps: node.dependsOn.join(", ") }) : node.title || "-");
+
+    return `
+      <button type="button" class="h-node-box st-${st}${isSel ? " is-selected" : ""}" data-h-node="${escapeHtml(node.id)}">
+        <span class="h-person-ico">${SVG.personWorker}</span>
+        <span class="h-node-body">
+          <span class="h-node-top">
+            <span class="h-node-name">${escapeHtml(roleLabel)}</span>
+            <span class="h-node-tag">${escapeHtml(node.id)}</span>
+            <span class="h-node-st st-${st}">${stIco}</span>
+          </span>
+          <span class="h-node-bot">
+            ${node.pid ? `<span class="h-node-pid">PID ${node.pid}</span>` : ""}
+            <span class="h-node-cmd" title="${escapeHtml(cmdText)}">${escapeHtml(cmdText)}</span>
+            ${dur ? `<span class="h-node-dur"${isNodeRunning ? ` data-h-agent-elapsed="${escapeHtml(node.id)}"` : ""}>${escapeHtml(dur)}</span>` : ""}
+          </span>
+        </span>
+      </button>`;
+  }
+
+  function buildInspectorHtml(run: RunState, locale: UiLocale, running: boolean): string {
+    const isLead = selectedNodeId === LEAD_NODE_ID;
+    const selAgent = !isLead ? run.agents?.find((a) => a.id === selectedNodeId) : undefined;
+    const effectiveLead = isLead || !selAgent;
+
+    const title = effectiveLead
+      ? `${t(locale, "harnessCoordLabel")} (LEAD)`
+      : `${t(locale, getRoleLabelKey(selAgent.role))} (${selAgent.id})`;
+    const shortModel = selAgent?.model ? selAgent.model.replace(/^gemini-/, "") : "";
+    const metaParts = effectiveLead
+      ? [
+          run.stage,
+          `${run.tasks.filter((tk) => tk.status === "completed").length}/${run.tasks.length} tasks`,
+          `${formatShortTokens(run.usage.totalTokens)} tok`,
+        ]
+      : [
+          selAgent.pid ? `PID ${selAgent.pid}` : "",
+          shortModel,
+          selAgent.tokens > 0 ? `${formatShortTokens(selAgent.tokens)} tok` : "",
+          selAgent.ownedPaths.length > 0 ? selAgent.ownedPaths.join(", ") : "",
+        ].filter(Boolean);
+
+    const directiveText = effectiveLead
+      ? run.originalRequest || "-"
+      : selAgent.directiveSummary || selAgent.title || "-";
+    const resultText = effectiveLead
+      ? run.lastError || getCoordinatorStatusLine(run, locale)
+      : selAgent.resultSummary || selAgent.currentActivity || "-";
+    const isErrResult = effectiveLead
+      ? Boolean(run.lastError) || run.stage === "FAILED"
+      : selAgent.status === "failed" || selAgent.status === "needs_coordinator";
+
+    const logFilterKey = effectiveLead ? "LEAD" : selAgent.id;
+    const toolsHtml = effectiveLead
+      ? (run.timeline || [])
+          .slice(-4)
+          .reverse()
+          .map(
+            (ev) =>
+              `<span class="h-insp-tool"><span class="t-${ev.kind === "error" ? "err" : ev.kind === "warn" ? "run" : "ok"}">${ev.kind === "error" ? "✕" : ev.kind === "warn" ? "!" : "✓"}</span> ${escapeHtml(ev.summary)}</span>`
+          )
+          .join("")
+      : selAgent.tools.length > 0
+      ? selAgent.tools
+          .slice(-5)
+          .reverse()
+          .map((tl) => {
+            const cls = tl.status === "done" ? "ok" : tl.status === "error" ? "err" : "run";
+            const sym = tl.status === "done" ? "✓" : tl.status === "error" ? "✕" : "●";
+            const label = `${tl.name}${tl.target ? `: ${tl.target}` : ""}${tl.durationSec !== undefined ? ` (${tl.durationSec}s)` : ""}`;
+            return `<span class="h-insp-tool"><span class="t-${cls}">${sym}</span> ${escapeHtml(label)}</span>`;
+          })
+          .join("")
+      : `<span>${escapeHtml(t(locale, "harnessNoToolsYet"))}</span>`;
+
+    return `
+      <div class="h-inspector">
+        <div class="h-insp-head">
+          <span class="h-insp-title">${escapeHtml(title)}</span>
+          <span class="h-insp-meta" title="${escapeHtml(metaParts.join(" · "))}">${escapeHtml(metaParts.join(" · "))}</span>
+          <div class="h-insp-btns">
+            <button type="button" class="h-insp-btn" data-h-open-console="${escapeHtml(logFilterKey)}">${escapeHtml(t(locale, "harnessOpenConsoleBtn"))}</button>
+            ${!effectiveLead ? `<button type="button" class="h-insp-btn" data-h-open-file="reports/${escapeHtml(selAgent.id)}.ndjson" data-h-run-id="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessViewLogBtn"))}</button>` : ""}
+            ${!effectiveLead && selAgent.status === "running" && running ? `<button type="button" class="h-insp-btn is-danger" data-h-stop-worker="${escapeHtml(selAgent.id)}" data-h-run-id="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessStopWorkerBtn"))}</button>` : ""}
+          </div>
+        </div>
+        <div class="h-insp-io">
+          <div class="h-io-cell">
+            <div class="h-io-lbl is-in">${escapeHtml(t(locale, "harnessInspDirective"))}</div>
+            <div class="h-io-val" title="${escapeHtml(directiveText)}">${escapeHtml(directiveText)}</div>
+          </div>
+          <div class="h-io-cell">
+            <div class="h-io-lbl ${isErrResult ? "is-err" : "is-out"}">${escapeHtml(t(locale, "harnessInspResult"))}</div>
+            <div class="h-io-val" title="${escapeHtml(resultText)}">${escapeHtml(resultText)}</div>
+          </div>
+        </div>
+        <div class="h-insp-tools">${toolsHtml}</div>
+        <div class="h-insp-foot">
+          <div class="h-artifacts">
+            ${run.specHash ? `<button type="button" class="h-chip-link" data-h-open-file="spec.json" data-h-run-id="${escapeHtml(run.runId)}">spec</button>` : ""}
+            ${run.tasks.length > 0 ? `<button type="button" class="h-chip-link" data-h-open-file="plan.json" data-h-run-id="${escapeHtml(run.runId)}">plan</button>` : ""}
+            ${run.specHash ? `<button type="button" class="h-chip-link" data-h-open-file="briefing.md" data-h-run-id="${escapeHtml(run.runId)}">briefing</button>` : ""}
+            <button type="button" class="h-chip-link" data-h-open-file="ledger.md" data-h-run-id="${escapeHtml(run.runId)}">ledger</button>
+          </div>
+        </div>
       </div>`;
   }
 
-  function buildOrgGridHtml(run: RunState, locale: UiLocale): string {
+  function buildConsoleHtml(run: RunState, locale: UiLocale): string {
     const agents = run.agents || [];
-    if (agents.length === 0) return "";
+    const filters: Array<{ key: string; label: string; isLead?: boolean }> = [
+      { key: "ALL", label: t(locale, "harnessAllFilter") },
+      { key: "LEAD", label: t(locale, "harnessCoordLabel"), isLead: true },
+      ...agents.map((a) => ({
+        key: a.id,
+        label: a.pid ? `${a.id} (${a.pid})` : a.id,
+      })),
+    ];
 
-    const byWave = new Map<number, HarnessAgentNode[]>();
-    for (const a of agents) {
-      const list = byWave.get(a.waveIndex) || [];
-      list.push(a);
-      byWave.set(a.waveIndex, list);
+    type LogRow = { ts: string; key: string; src: string; srcCls: string; msg: string; toneCls: string };
+    const rows: LogRow[] = [];
+
+    for (const ev of run.timeline || []) {
+      rows.push({
+        ts: ev.ts,
+        key: "LEAD",
+        src: `[${t(locale, "harnessCoordLabel")}]`,
+        srcCls: "src-lead",
+        msg: ev.summary,
+        toneCls: ev.kind === "error" ? "is-err" : ev.kind === "done" ? "is-ok" : "is-dim",
+      });
+    }
+    for (const act of run.activityLog || []) {
+      const isLeadAct = act.taskId === "coordinator";
+      rows.push({
+        ts: act.ts,
+        key: isLeadAct ? "LEAD" : act.taskId,
+        src: `[${isLeadAct ? t(locale, "harnessCoordLabel") : act.taskId}]`,
+        srcCls: isLeadAct ? "src-lead" : act.status === "error" ? "src-err" : act.status === "done" ? "src-res" : "src-w",
+        msg: act.summary,
+        toneCls: act.status === "error" ? "is-err" : act.status === "done" ? "is-ok" : "",
+      });
     }
 
-    const waveKeys = Array.from(byWave.keys()).sort((a, b) => a - b);
+    rows.sort((a, b) => a.ts.localeCompare(b.ts));
+    const filtered = consoleFilter === "ALL" ? rows : rows.filter((r) => r.key === consoleFilter);
+
     return `
-      <div class="org-flat-grid">
-        ${waveKeys
-          .map((wIdx) => {
-            const nodes = byWave.get(wIdx)!;
-            const waveTitle =
-              nodes[0]?.waveLabel ||
-              (locale === "vi" ? `Đợt ${wIdx + 1}` : locale === "ja" ? `第${wIdx + 1}陣` : `Wave ${wIdx + 1}`);
-            const isParallel = nodes.length > 1;
-            return `
-              <div class="org-row">
-                <div class="org-row-tag">${escapeHtml(waveTitle)}${isParallel ? " ∥" : ""}</div>
-                <div class="org-row-tiles${isParallel ? " is-multi" : ""}">
-                  ${nodes.map((n) => buildDeskTileHtml(n, run.runId, locale)).join("")}
-                </div>
-              </div>`;
-          })
-          .join("")}
+      <div class="h-console-wrap">
+        <div class="h-console-filters">
+          ${filters
+            .map(
+              (f) =>
+                `<button type="button" class="h-c-pill${f.isLead ? " is-lead" : ""}${consoleFilter === f.key ? " is-active" : ""}" data-h-cf="${escapeHtml(f.key)}">${escapeHtml(f.label)}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="h-console-stream" id="hConsoleStream">
+          ${
+            filtered.length > 0
+              ? filtered
+                  .map(
+                    (l) =>
+                      `<div class="h-log-line"><span class="h-log-ts">${escapeHtml(formatShortTime(l.ts))}</span><span class="h-log-src ${l.srcCls}">${escapeHtml(l.src)}</span><span class="h-log-txt ${l.toneCls}">${escapeHtml(l.msg)}</span></div>`
+                  )
+                  .join("")
+              : `<div class="h-console-empty">${escapeHtml(t(locale, "harnessNoConsoleLogs"))}</div>`
+          }
+        </div>
       </div>`;
   }
 
@@ -381,6 +812,10 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const hasPendingRollback = Boolean(latest && latest.stopPendingRollbackFiles.length > 0);
     const shouldShowCard = Boolean(run || hasPendingRollback || forceShowWhenIdle);
     if (!shouldShowCard) {
+      if (resizeObs) {
+        resizeObs.disconnect();
+        resizeObs = null;
+      }
       if (cardEl && deps.timeline.contains(cardEl)) {
         cardEl.remove();
         cardEl = null;
@@ -395,16 +830,16 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
 
     const host = ensureCardMounted();
     const isNewRun = Boolean(run && run.runId !== lastRunIdRendered);
-    if (run) lastRunIdRendered = run.runId;
+    if (run && isNewRun) {
+      lastRunIdRendered = run.runId;
+      selectedNodeId = LEAD_NODE_ID;
+      consoleFilter = "ALL";
+    }
+    if (run && selectedNodeId !== LEAD_NODE_ID && !run.agents?.some((a) => a.id === selectedNodeId)) {
+      selectedNodeId = LEAD_NODE_ID;
+    }
 
-    const gov = latest?.governor ?? null;
-    const govTooltip = gov
-      ? `C: ${gov.snapshot.freeDiskC_GB} GB · RAM: ${gov.snapshot.freeRamGB} GB · Cache: ${gov.snapshot.agyCacheMB} MB`
-      : "";
-    const govBadgeHtml = gov
-      ? `<span class="h-gov-dot-wrap zone-${escapeHtml(gov.zone)}" title="${escapeHtml(govTooltip)}"><span class="harness-zone-dot"></span>${gov.maxWorkers}</span>`
-      : "";
-
+    // Dock slot (stop-rollback & escalations)
     const stopRollbackHtml =
       latest && latest.stopPendingRollbackFiles.length > 0
         ? `
@@ -472,8 +907,22 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       }
     }
 
-    const milestones = run?.timeline || [];
+    const gov = latest?.governor ?? null;
+    const maxSlots = gov?.maxWorkers ?? 3;
+    const usedSlots = run?.agents?.filter((a) => a.status === "running").length ?? 0;
+    const isErrRun = Boolean(run && (run.stage === "FAILED" || run.stage === "STOPPED"));
     const canContinue = Boolean(run && !running && run.stage !== "COMPLETED");
+
+    const slotBars = Array.from({ length: Math.max(1, maxSlots) })
+      .map((_, i) => {
+        const cls = i < usedSlots ? "is-used" : isErrRun && i === 0 ? "is-err" : "";
+        return `<span class="h-slot-bar ${cls}"></span>`;
+      })
+      .join("");
+    const govTooltip = gov
+      ? `C: ${gov.snapshot.freeDiskC_GB} GB · RAM: ${gov.snapshot.freeRamGB} GB · Cache: ${gov.snapshot.agyCacheMB} MB`
+      : "";
+
     const doneTasks = run ? run.tasks.filter((tk) => tk.status === "completed").length : 0;
     const progressPrefix =
       run && run.tasks.length > 0
@@ -483,114 +932,251 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           ? `${doneTasks}/${run.tasks.length} タスク完了 · `
           : `${doneTasks}/${run.tasks.length} task(s) done · `
         : "";
-    const resumeReason =
+    const errReason =
       canContinue && run
         ? `${progressPrefix}${
             run.lastError ||
             (run.stage === "STOPPED"
-              ? (locale === "vi" ? "Đang dừng theo yêu cầu. Bấm nếu muốn chạy tiếp từ bước hiện tại." : locale === "ja" ? "停止中です。続きから再開するには押してください。" : "Stopped. Click Resume to continue from this step.")
+              ? locale === "vi"
+                ? "Đang dừng. Bấm Làm tiếp để chạy nốt phần còn lại."
+                : locale === "ja"
+                ? "停止中です。再開で残りを続行します。"
+                : "Stopped. Click Resume to continue remaining work."
               : run.stage === "PAUSED_QUOTA"
-              ? (locale === "vi" ? "Tạm dừng do hết hạn mức. Bấm khi hạn mức được làm mới." : locale === "ja" ? "クォータ上限で一時停止中です。" : "Paused due to quota. Click Resume after reset.")
+              ? locale === "vi"
+                ? "Tạm dừng do hết hạn mức."
+                : locale === "ja"
+                ? "クォータ上限で一時停止中です。"
+                : "Paused due to quota limit."
               : run.stage === "PAUSED_RESOURCE"
-              ? (locale === "vi" ? "Tạm dừng do thiếu RAM/dung lượng ổ C." : locale === "ja" ? "リソース不足で一時停止中です。" : "Paused due to low RAM/disk.")
-              : (locale === "vi" ? "Tạm dừng do gặp lỗi. Bấm để thử lại." : locale === "ja" ? "エラーで停止しました。再試行できます。" : "Stopped due to an error. Click Resume to retry."))
+              ? locale === "vi"
+                ? "Tạm dừng do thiếu RAM/ổ C."
+                : locale === "ja"
+                ? "リソース不足で一時停止中です。"
+                : "Paused due to low RAM/disk."
+              : locale === "vi"
+              ? "Tạm dừng do gặp lỗi. Bấm để làm tiếp."
+              : locale === "ja"
+              ? "エラーで停止しました。再開できます。"
+              : "Paused due to an error. Click Resume to retry.")
           }`
         : "";
 
-    const footerHtml = run
-      ? `
-      ${
-        resumeReason
-          ? `<div class="h-resume-bar">
-              <span class="h-resume-reason">${escapeHtml(resumeReason)}</span>
-              <button type="button" class="h-chip-link is-primary" data-h-resume="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessResumeBtn"))}</button>
-            </div>`
-          : ""
+    // Group agents into wave tiers dynamically
+    const tiers: HarnessAgentNode[][] = [];
+    if (run && (run.agents?.length ?? 0) > 0) {
+      const byWave = new Map<number, HarnessAgentNode[]>();
+      for (const a of run.agents!) {
+        const list = byWave.get(a.waveIndex) || [];
+        list.push(a);
+        byWave.set(a.waveIndex, list);
       }
-      <div class="h-flat-foot">
-        <div class="h-artifacts">
-          ${run.specHash ? `<button type="button" class="h-chip-link" data-h-open-file="spec.json" data-h-run-id="${escapeHtml(run.runId)}">spec</button>` : ""}
-          ${run.tasks.length > 0 ? `<button type="button" class="h-chip-link" data-h-open-file="plan.json" data-h-run-id="${escapeHtml(run.runId)}">plan</button>` : ""}
-          ${run.specHash ? `<button type="button" class="h-chip-link" data-h-open-file="briefing.md" data-h-run-id="${escapeHtml(run.runId)}">briefing</button>` : ""}
-          <button type="button" class="h-chip-link" data-h-open-file="ledger.md" data-h-run-id="${escapeHtml(run.runId)}">ledger</button>
-        </div>
-        ${
-          milestones.length > 0
-            ? `<details class="h-flat-milestones" ${milestonesExpanded ? "open" : ""} data-h-milestones-details>
-                <summary>${escapeHtml(t(locale, "harnessMilestonesTitle", { count: milestones.length }))}</summary>
-                <div class="harness-log-list">${milestones
-                  .slice(-8)
-                  .reverse()
-                  .map(
-                    (ev) => `<div class="harness-log-row st-${escapeHtml(ev.kind)}"><span class="harness-log-worker">${escapeHtml(formatShortTime(ev.ts))}</span><span class="harness-log-msg">${escapeHtml(ev.summary)}</span></div>`
-                  )
-                  .join("")}</div>
-              </details>`
-            : ""
-        }
-      </div>`
-      : "";
+      for (const key of Array.from(byWave.keys()).sort((a, b) => a - b)) {
+        tiers.push(byWave.get(key)!);
+      }
+    }
+
+    lastRenderedEdges = run ? buildDynamicEdges(run, tiers, locale) : [];
 
     const reqLabel = locale === "vi" ? "Yêu cầu" : locale === "ja" ? "依頼" : "Request";
-    const activeRunHtml = run
-      ? `
-      ${
-        run.originalRequest
-          ? `<div class="h-req-line" title="${escapeHtml(run.originalRequest)}"><span class="h-req-label">${escapeHtml(reqLabel)}:</span> <span class="h-req-text">${escapeHtml(run.originalRequest)}</span></div>`
-          : ""
-      }
-      <div class="h-lead-line">
-        <span class="h-lead-ico">${running ? `<span class="active-model-spinner"></span>` : "👔"}</span>
-        <span class="h-lead-msg" title="${escapeHtml(run.originalRequest)}"><strong>${escapeHtml(t(locale, "harnessCoordLabel"))}:</strong> ${escapeHtml(getCoordinatorStatusLine(run, locale))}</span>
-        <span class="h-lead-meta"><span ${running ? "data-h-elapsed" : ""}>${escapeHtml(formatDuration(run.createdAt, running ? undefined : run.updatedAt))}</span>·${escapeHtml(formatShortTokens(run.usage.totalTokens))}</span>
-      </div>
-      ${run.lastError ? `<div class="h-flat-err">${escapeHtml(run.lastError)}</div>` : ""}
-      ${buildOrgGridHtml(run, locale)}
-      ${footerHtml}`
-      : `<div class="h-flat-empty">${escapeHtml(t(locale, "harnessNoActiveRun"))}</div>`;
-
-    const recentHtml =
-      !run && latest && latest.recentRuns.length > 0
-        ? `<div class="h-flat-recent">${latest.recentRuns
-            .slice(0, 3)
-            .map(
-              (r) =>
-                `<button type="button" class="h-chip-link" data-h-resume="${escapeHtml(r.runId)}" title="${escapeHtml(r.originalRequest)}">${escapeHtml(r.runId.slice(-6))}·${escapeHtml(r.stage)}</button>`
-            )
-            .join("")}</div>`
-        : "";
-
-    host.innerHTML = `
-      <div class="h-flat-sticky">
-        <span class="h-flat-title">${escapeHtml(t(locale, "harnessTitle"))}</span>
-        ${govBadgeHtml}
-        ${run ? buildPipelineHtml(run, locale) : ""}
-        <span class="h-flat-spacer"></span>
+    const noticeHtml = noticeText
+      ? `<div class="h-inline-notice lv-${escapeHtml(noticeLevel)}"><span>${escapeHtml(noticeText)}</span><button type="button" class="h-notice-close" data-h-dismiss-notice title="Close">×</button></div>`
+      : "";
+    const recentTitle = locale === "vi" ? "Lịch sử chạy gần đây" : locale === "ja" ? "最近の実行履歴" : "Recent runs";
+    const viewBtnLabel = locale === "vi" ? "Xem" : locale === "ja" ? "表示" : "View";
+    const resumeShortLabel = locale === "vi" ? "Làm tiếp" : locale === "ja" ? "再開" : "Resume";
+    const bodyHtml = !run
+      ? `<div class="h-idle-wrap"><div class="h-flat-empty">${escapeHtml(t(locale, "harnessNoActiveRun"))}</div>${
+          latest && latest.recentRuns.length > 0
+            ? `<div class="h-recent-section">
+                <div class="h-recent-title">${escapeHtml(recentTitle)}</div>
+                <div class="h-recent-list">
+                  ${latest.recentRuns
+                    .slice(0, 6)
+                    .map((r) => {
+                      const st = formatStageBadge(r.stage, locale);
+                      const dt = formatShortDate(r.updatedAt, locale);
+                      const reqTxt =
+                        r.originalRequest?.trim() ||
+                        (locale === "vi"
+                          ? "(Không có mô tả)"
+                          : locale === "ja"
+                          ? "(説明なし)"
+                          : "(No description)");
+                      const actionBtn =
+                        r.stage === "COMPLETED"
+                          ? `<button type="button" class="h-recent-btn" data-h-view-run="${escapeHtml(r.runId)}">${escapeHtml(viewBtnLabel)}</button>`
+                          : `<button type="button" class="h-recent-btn is-primary" data-h-resume="${escapeHtml(r.runId)}">▶ ${escapeHtml(resumeShortLabel)}</button>`;
+                      return `
+                        <div class="h-recent-row">
+                          <div class="h-recent-body">
+                            <div class="h-recent-req" title="${escapeHtml(reqTxt)}">${escapeHtml(reqTxt)}</div>
+                            <div class="h-recent-meta">
+                              <span class="h-recent-badge ${st.cls}">${escapeHtml(st.label)}</span>
+                              ${dt ? `<span>${escapeHtml(dt)}</span>` : ""}
+                              <span class="h-recent-id">#${escapeHtml(r.runId.slice(-6))}</span>
+                            </div>
+                          </div>
+                          ${actionBtn}
+                        </div>`;
+                    })
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }</div>`
+      : `
+        ${buildPipelineStripHtml(run, locale)}
         ${
-          canContinue && run
-            ? `<button type="button" class="h-icon-act is-resume" data-h-resume="${escapeHtml(run.runId)}" title="${escapeHtml(t(locale, "harnessResumeBtn"))}">▶</button>`
+          run.originalRequest
+            ? `<div class="h-prompt-strip${promptOpen ? " is-open" : ""}">
+                <button type="button" class="h-prompt-btn" data-h-toggle-prompt>
+                  <span class="h-prompt-lbl">${escapeHtml(reqLabel)}:</span>
+                  <span class="h-prompt-txt">${escapeHtml(run.originalRequest)}</span>
+                  <span class="h-prompt-chev">${SVG.chev}</span>
+                </button>
+              </div>`
             : ""
         }
-        <button type="button" class="h-icon-act is-stop" data-h-stop-all ${running ? "" : "disabled"} title="${escapeHtml(t(locale, "harnessStopAllTitle"))}">■</button>
-        <button type="button" class="h-icon-act" data-h-bootstrap-skills title="${escapeHtml(t(locale, "harnessBootstrapSkillsTitle"))}">★</button>
-        <button type="button" class="h-icon-act" data-h-refresh title="${escapeHtml(t(locale, "harnessRefreshTitle"))}">↻</button>
+        ${
+          canContinue
+            ? `<div class="h-err-bar">
+                <span class="h-err-bar-ico">${SVG.alert}</span>
+                <span class="h-err-bar-msg" title="${escapeHtml(errReason)}">${escapeHtml(errReason)}</span>
+                <button type="button" class="h-btn-resume" data-h-resume="${escapeHtml(run.runId)}">${SVG.play} ${escapeHtml(t(locale, "harnessResumeBtn").replace(/^▶\s*/, ""))}</button>
+              </div>`
+            : ""
+        }
+        ${
+          subView === "graph"
+            ? `
+          <div class="h-legend-bar">
+            <span class="h-leg-item is-blue">${escapeHtml(t(locale, "harnessLegendDirective"))}</span>
+            <span class="h-leg-item is-green">${escapeHtml(t(locale, "harnessLegendResult"))}</span>
+            <span class="h-leg-item is-red">${escapeHtml(t(locale, "harnessLegendError"))}</span>
+            <span class="h-leg-item is-muted">${escapeHtml(t(locale, "harnessLegendPending"))}</span>
+          </div>
+          <div class="h-diagram-scroll">
+            <div class="h-graph-stage" id="hGraphStage">
+              <svg class="h-graph-svg" id="hGraphSvg"></svg>
+              <div class="h-graph-grid">
+                <div class="h-tier-row is-center">${buildLeadNodeHtml(run, locale, running)}</div>
+                ${tiers
+                  .map((row) => {
+                    const cls = row.length === 1 ? "is-center" : row.length === 2 ? "is-two" : "is-multi";
+                    return `<div class="h-tier-row ${cls}">${row.map((n) => buildAgentNodeHtml(n, locale)).join("")}</div>`;
+                  })
+                  .join("")}
+              </div>
+            </div>
+          </div>
+          ${buildInspectorHtml(run, locale, running)}`
+            : buildConsoleHtml(run, locale)
+        }
+      `;
+
+    // Preserve scroll positions across live state updates so views never jump back to top
+    const prevDiagramEl = host.querySelector<HTMLElement>(".h-diagram-scroll");
+    const prevDiagramScrollTop = prevDiagramEl ? prevDiagramEl.scrollTop : 0;
+    const prevConsoleEl = host.querySelector<HTMLElement>("#hConsoleStream");
+    const prevConsoleScrollTop = prevConsoleEl ? prevConsoleEl.scrollTop : 0;
+    const wasConsoleAtBottom = prevConsoleEl
+      ? prevConsoleEl.scrollHeight - prevConsoleEl.scrollTop - prevConsoleEl.clientHeight < 32
+      : true;
+    const prevInspToolsEl = host.querySelector<HTMLElement>(".h-insp-tools");
+    const prevInspToolsScrollTop = prevInspToolsEl ? prevInspToolsEl.scrollTop : 0;
+    const prevTimelineScrollTop = deps.timeline.scrollTop;
+
+    const showBackBtn = Boolean(run) && !running && (latest?.recentRuns?.length ?? 0) > 0;
+    const backTooltip =
+      locale === "vi"
+        ? "Danh sách lượt chạy"
+        : locale === "ja"
+        ? "実行履歴へ戻る"
+        : "Recent runs";
+
+    host.innerHTML = `
+      <div class="h-ctrl-bar">
+        ${showBackBtn ? `<button type="button" class="h-act-btn" data-h-close-run title="${escapeHtml(backTooltip)}">${SVG.arrowLeft}</button>` : ""}
+        <span class="h-team-lbl">${escapeHtml(t(locale, "harnessTitle"))}</span>
+        ${
+          run
+            ? `<div class="h-seg-toggle">
+                <button type="button" class="h-seg-btn${subView === "graph" ? " is-active" : ""}" data-h-sub="graph">${SVG.graph} ${escapeHtml(t(locale, "harnessViewFlow"))}</button>
+                <button type="button" class="h-seg-btn${subView === "console" ? " is-active" : ""}" data-h-sub="console">${SVG.term} ${escapeHtml(t(locale, "harnessViewConsole"))}</button>
+              </div>`
+            : ""
+        }
+        <div class="h-gov-slots" title="${escapeHtml(govTooltip)}">
+          <span class="h-slot-bars">${slotBars}</span>
+          <span>${usedSlots}/${maxSlots}</span>
+        </div>
+        <div class="h-ctrl-actions">
+          ${canContinue && run ? `<button type="button" class="h-act-btn is-play" data-h-resume="${escapeHtml(run.runId)}" title="${escapeHtml(t(locale, "harnessResumeBtn"))}">${SVG.play}</button>` : ""}
+          <button type="button" class="h-act-btn is-stop" data-h-stop-all ${running ? "" : "disabled"} title="${escapeHtml(t(locale, "harnessStopAllTitle"))}">${SVG.stop}</button>
+          <button type="button" class="h-act-btn" data-h-bootstrap-skills title="${escapeHtml(t(locale, "harnessBootstrapSkillsTitle"))}">${SVG.star}</button>
+          <button type="button" class="h-act-btn" data-h-refresh title="${escapeHtml(t(locale, "harnessRefreshTitle"))}">${SVG.refresh}</button>
+        </div>
       </div>
-      ${activeRunHtml}
-      ${recentHtml}
+      ${noticeHtml}
+      ${bodyHtml}
     `;
 
-    host.querySelectorAll<HTMLButtonElement>("[data-h-toggle-desk]").forEach((b) =>
+    // Bind all events (strict CSP, zero inline handlers)
+    if (!isNewRun) {
+      const nextDiagramEl = host.querySelector<HTMLElement>(".h-diagram-scroll");
+      if (nextDiagramEl) nextDiagramEl.scrollTop = prevDiagramScrollTop;
+      const nextConsoleEl = host.querySelector<HTMLElement>("#hConsoleStream");
+      if (nextConsoleEl) {
+        nextConsoleEl.scrollTop = wasConsoleAtBottom
+          ? nextConsoleEl.scrollHeight
+          : prevConsoleScrollTop;
+      }
+      const nextInspToolsEl = host.querySelector<HTMLElement>(".h-insp-tools");
+      if (nextInspToolsEl) nextInspToolsEl.scrollTop = prevInspToolsScrollTop;
+      deps.timeline.scrollTop = prevTimelineScrollTop;
+    }
+
+    host.querySelector<HTMLButtonElement>("[data-h-toggle-prompt]")?.addEventListener("click", () => {
+      promptOpen = !promptOpen;
+      render();
+    });
+    host.querySelectorAll<HTMLButtonElement>("[data-h-sub]").forEach((b) =>
       b.addEventListener("click", () => {
-        const id = b.dataset.hToggleDesk;
+        const next = b.dataset.hSub === "console" ? "console" : "graph";
+        subView = next;
+        render();
+        if (next === "console") {
+          const st = host.querySelector<HTMLElement>("#hConsoleStream");
+          if (st) st.scrollTop = st.scrollHeight;
+        }
+      })
+    );
+    host.querySelectorAll<HTMLButtonElement>("[data-h-node]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const id = b.dataset.hNode;
         if (!id) return;
-        if (expandedDeskIds.has(id)) expandedDeskIds.delete(id);
-        else expandedDeskIds.add(id);
+        selectedNodeId = id;
         render();
       })
     );
-    host.querySelector<HTMLDetailsElement>("[data-h-milestones-details]")?.addEventListener("toggle", (e) => {
-      milestonesExpanded = (e.currentTarget as HTMLDetailsElement).open;
-    });
+    host.querySelectorAll<HTMLButtonElement>("[data-h-open-console]").forEach((b) =>
+      b.addEventListener("click", () => {
+        consoleFilter = b.dataset.hOpenConsole || "ALL";
+        subView = "console";
+        render();
+        const st = host.querySelector<HTMLElement>("#hConsoleStream");
+        if (st) st.scrollTop = st.scrollHeight;
+      })
+    );
+    host.querySelectorAll<HTMLButtonElement>("[data-h-cf]").forEach((b) =>
+      b.addEventListener("click", () => {
+        consoleFilter = b.dataset.hCf || "ALL";
+        render();
+        const st = host.querySelector<HTMLElement>("#hConsoleStream");
+        if (st) st.scrollTop = st.scrollHeight;
+      })
+    );
     host.querySelector<HTMLButtonElement>("[data-h-stop-all]")?.addEventListener("click", () => {
       deps.post({ type: "orchestratorStopAll" });
     });
@@ -618,12 +1204,39 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         }
       })
     );
+    host.querySelector<HTMLButtonElement>("[data-h-dismiss-notice]")?.addEventListener("click", () => {
+      noticeText = "";
+      if (noticeTimerId !== null) {
+        clearTimeout(noticeTimerId);
+        noticeTimerId = null;
+      }
+      render();
+    });
+    host.querySelector<HTMLButtonElement>("[data-h-close-run]")?.addEventListener("click", () => {
+      deps.post({ type: "orchestratorCloseRunView" });
+    });
+    host.querySelectorAll<HTMLButtonElement>("[data-h-view-run]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const id = b.dataset.hViewRun;
+        if (id) deps.post({ type: "orchestratorViewRun", runId: id });
+      })
+    );
     host.querySelectorAll<HTMLButtonElement>("[data-h-resume]").forEach((b) =>
       b.addEventListener("click", () => {
         const id = b.dataset.hResume;
         if (id) deps.post({ type: "orchestratorResumeRun", runId: id });
       })
     );
+
+    if (run && subView === "graph") {
+      requestAnimationFrame(() => {
+        drawEdges();
+        attachResizeObserver();
+      });
+    } else if (resizeObs) {
+      resizeObs.disconnect();
+      resizeObs = null;
+    }
 
     syncElapsedTimer();
     if (isNewRun) {
@@ -644,6 +1257,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     setHarnessModeActive,
     isRunning,
     applyState,
+    showNotice,
     rerender: render,
   };
 }

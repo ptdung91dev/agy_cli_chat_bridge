@@ -272,6 +272,8 @@ export interface HarnessAgentNode {
   status: "pending" | "running" | "completed" | "failed" | "stopped" | "needs_coordinator";
   dependsOn: string[];
   ownedPaths: string[];
+  directiveSummary?: string;
+  resultSummary?: string;
   currentActivity?: string;
   tokens: number;
   startedAt?: string;
@@ -329,4 +331,6 @@ export interface OrchestratorDashboardSnapshot {
   fingerprint: ProjectFingerprint | null;
   skillHealth: SkillHealthSignal[];
   stopPendingRollbackFiles: string[];
+  leadModel?: string;
+  workerModel?: string;
 }

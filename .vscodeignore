@@ -5,6 +5,7 @@ src/**
 webview/**
 tests/**
 scripts/**
+demo/**
 .env
 .env.*
 .gitignore

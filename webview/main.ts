@@ -132,11 +132,16 @@ const folderTrustError = document.getElementById("folderTrustError")!;
 const btnTrustFolder = document.getElementById("btnTrustFolder") as HTMLButtonElement;
 const btnTrustParent = document.getElementById("btnTrustParent") as HTMLButtonElement;
 const btnTrustDismiss = document.getElementById("btnTrustDismiss") as HTMLButtonElement;
-const quotaCtxWrap = document.getElementById("quotaCtxWrap")!;
-const quotaCtxRing = document.getElementById("quotaCtxRing") as unknown as SVGCircleElement;
-const quotaDailyWrap = document.getElementById("quotaDailyWrap")!;
-const quotaDailyRing = document.getElementById("quotaDailyRing") as unknown as SVGCircleElement;
-const QUOTA_RING_CIRCUMFERENCE = 2 * Math.PI * 9;
+const quotaGem5hWrap = document.getElementById("quotaGem5hWrap")!;
+const quotaGem5hFill = document.getElementById("quotaGem5hFill") as unknown as SVGCircleElement;
+const quotaGem1wWrap = document.getElementById("quotaGem1wWrap")!;
+const quotaGem1wRing = document.getElementById("quotaGem1wRing") as unknown as SVGCircleElement;
+const quotaCla5hWrap = document.getElementById("quotaCla5hWrap")!;
+const quotaCla5hFill = document.getElementById("quotaCla5hFill") as unknown as SVGCircleElement;
+const quotaCla1wWrap = document.getElementById("quotaCla1wWrap")!;
+const quotaCla1wRing = document.getElementById("quotaCla1wRing") as unknown as SVGCircleElement;
+const QUOTA_PIE_CIRCUMFERENCE = 2 * Math.PI * 4.75;
+const QUOTA_RING_CIRCUMFERENCE = 2 * Math.PI * 8.5;
 const btnQuota = document.getElementById("btnQuota")!;
 const popoverBackdrop = document.getElementById("popoverBackdrop")!;
 const quotaPanel = document.getElementById("quotaPanel")!;
@@ -144,7 +149,7 @@ const quotaBody = document.getElementById("quotaBody")!;
 const btnRefreshQuota = document.getElementById("btnRefreshQuota")!;
 const btnCloseQuota = document.getElementById("btnCloseQuota")!;
 
-const btnHistory = document.getElementById("btnHistory")!;
+const btnHistory = document.getElementById("btnHistory") as HTMLButtonElement;
 const historyPanel = document.getElementById("historyPanel")!;
 const historyList = document.getElementById("historyList")!;
 const btnCloseHistory = document.getElementById("btnCloseHistory")!;
@@ -216,7 +221,7 @@ const confirmDialogTitle = document.getElementById("confirmDialogTitle")!;
 const confirmDialogMessage = document.getElementById("confirmDialogMessage")!;
 const btnConfirmCancel = document.getElementById("btnConfirmCancel") as HTMLButtonElement;
 const btnConfirmOk = document.getElementById("btnConfirmOk") as HTMLButtonElement;
-const btnNewChat = document.getElementById("btnNewChat")!;
+const btnNewChat = document.getElementById("btnNewChat") as HTMLButtonElement;
 const btnRestart = document.getElementById("btnRestart")!;
 const restartMenu = document.getElementById("restartMenu")!;
 const btnRestartCli = document.getElementById("btnRestartCli")!;
@@ -226,6 +231,18 @@ const btnReloadWindow = document.getElementById("btnReloadWindow")!;
 const appShell = document.getElementById("app")!;
 const timeline = document.getElementById("timeline")!;
 const emptyState = document.getElementById("emptyState")!;
+const emptyReadyView = document.getElementById("emptyReadyView") as HTMLElement | null;
+const emptyBootView = document.getElementById("emptyBootView") as HTMLElement | null;
+const bootCardSpinner = document.getElementById("bootCardSpinner") as HTMLElement | null;
+const bootCardTitle = document.getElementById("bootCardTitle") as HTMLElement | null;
+const bootCardStep = document.getElementById("bootCardStep") as HTMLElement | null;
+const bootCardProgress = document.getElementById("bootCardProgress") as HTMLElement | null;
+const bootCardHint = document.getElementById("bootCardHint") as HTMLElement | null;
+const btnBootSwitchTeam = document.getElementById("btnBootSwitchTeam") as HTMLButtonElement | null;
+const btnBootRetry = document.getElementById("btnBootRetry") as HTMLButtonElement | null;
+const bootPendingBar = document.getElementById("bootPendingBar") as HTMLElement | null;
+const bootPendingText = document.getElementById("bootPendingText") as HTMLElement | null;
+const btnCancelBootPending = document.getElementById("btnCancelBootPending") as HTMLButtonElement | null;
 
 const autocompletePopup = document.getElementById("autocompletePopup")!;
 const composerResizeHandle = document.getElementById("composerResizeHandle")!;
@@ -251,6 +268,14 @@ const modelPickerWrap = document.getElementById("modelPickerWrap")!;
 const modelPickerBtn = document.getElementById("modelPickerBtn") as HTMLButtonElement;
 const modelPickerLabel = document.getElementById("modelPickerLabel")!;
 const modelMenu = document.getElementById("modelMenu")!;
+const teamLeadModelWrap = document.getElementById("teamLeadModelWrap") as HTMLElement | null;
+const teamLeadModelBtn = document.getElementById("teamLeadModelBtn") as HTMLButtonElement | null;
+const teamLeadModelLabel = document.getElementById("teamLeadModelLabel") as HTMLElement | null;
+const teamLeadModelMenu = document.getElementById("teamLeadModelMenu") as HTMLElement | null;
+const teamWorkerModelWrap = document.getElementById("teamWorkerModelWrap") as HTMLElement | null;
+const teamWorkerModelBtn = document.getElementById("teamWorkerModelBtn") as HTMLButtonElement | null;
+const teamWorkerModelLabel = document.getElementById("teamWorkerModelLabel") as HTMLElement | null;
+const teamWorkerModelMenu = document.getElementById("teamWorkerModelMenu") as HTMLElement | null;
 const btnSend = document.getElementById("btnSend") as HTMLButtonElement;
 const btnStop = document.getElementById("btnStop") as HTMLButtonElement;
 const imageLightbox = document.getElementById("imageLightbox")!;
@@ -271,6 +296,14 @@ const processDrawerChevron = document.getElementById("processDrawerChevron")!;
 
 // アプリケーション状態
 let currentStatus: ConnectionStatus = "stopped";
+let lastStatusMessage = "";
+let bootSlowTimerId: number | null = null;
+let isBootSlow = false;
+let pendingPromptOnReady: {
+  text: string;
+  images: ImageAttachmentInput[];
+  tags: ContextTag[];
+} | null = null;
 let currentSessionId: string | null = null;
 let currentModelId = "auto";
 let availableModels: ModelOption[] = [];
@@ -414,6 +447,8 @@ const imeState: ImeGuardState = {
 };
 
 let composerExecMode: "chat" | "harness" = "chat";
+let teamLeadModelId = "gemini-4-neon-medium";
+let teamWorkerModelId = "gemini-helium-high";
 let checkpoints: ChatCheckpointSummary[] = [];
 let canRedoCheckpoint = false;
 let pendingRevertCpId: string | null = null;
@@ -563,6 +598,18 @@ function syncComposerExecModeUI(): void {
   tabTeam?.classList.toggle("is-active", isHarness);
   tabTeam?.setAttribute("aria-selected", String(isHarness));
   btnCheckpoints?.classList.toggle("hidden", isHarness);
+  btnHistory.classList.toggle("hidden", isHarness);
+  btnNewChat.classList.toggle("hidden", isHarness);
+  document.querySelector<HTMLElement>(".attach-menu-wrap")?.classList.toggle("hidden", isHarness);
+  document.getElementById("modelPickerWrap")?.classList.toggle("hidden", isHarness);
+  teamLeadModelWrap?.classList.toggle("hidden", !isHarness);
+  teamWorkerModelWrap?.classList.toggle("hidden", !isHarness);
+  if (isHarness) {
+    attachMenu.classList.add("hidden");
+    closeModelMenu();
+  } else {
+    closeTeamModelMenus();
+  }
   composerCard?.classList.toggle("is-harness-mode", isHarness);
   promptInput.placeholder = t(
     getUiLocale(),
@@ -570,11 +617,11 @@ function syncComposerExecModeUI(): void {
   );
   harnessPanel.setHarnessModeActive(isHarness);
   renderCheckpointDock();
+  syncCliReadinessUI();
   if (isHarness) {
     btnSend.disabled = false;
     btnStop.classList.toggle("hidden", !harnessPanel.isRunning());
   } else {
-    btnSend.disabled = currentStatus !== "ready";
     btnStop.classList.toggle("hidden", !isStreaming);
   }
 }
@@ -1202,6 +1249,7 @@ function applyUiLocaleToDom(): void {
 
   renderModePicker();
   renderModelPicker();
+  renderTeamModelPickers();
   renderGlobalGeminiMdUI();
   renderSkillsUI();
   renderHistoryList();
@@ -1210,6 +1258,7 @@ function applyUiLocaleToDom(): void {
   if (latestQuota) renderQuota(latestQuota);
   if (latestRuntime) renderProcessStatus(latestRuntime);
   syncComposerExecModeUI();
+  syncCliReadinessUI();
   harnessPanel.rerender();
 }
 
@@ -1269,6 +1318,7 @@ langPickerBtn.addEventListener("click", (e) => {
   attachMenu.classList.add("hidden");
   closeModeMenu();
   closeModelMenu();
+  closeTeamModelMenus();
   const willOpen = langMenu.classList.contains("hidden");
   if (willOpen) {
     renderLangPicker();
@@ -1418,6 +1468,7 @@ btnAttachMenu.addEventListener("click", (e) => {
   e.stopPropagation();
   closeModeMenu();
   closeModelMenu();
+  closeTeamModelMenus();
   closeLangMenu();
   attachMenu.classList.toggle("hidden");
 });
@@ -1458,6 +1509,12 @@ document.addEventListener("click", (e) => {
   }
   if (!langPickerWrap.contains(target)) {
     closeLangMenu();
+  }
+  if (
+    (!teamLeadModelWrap || !teamLeadModelWrap.contains(target)) &&
+    (!teamWorkerModelWrap || !teamWorkerModelWrap.contains(target))
+  ) {
+    closeTeamModelMenus();
   }
   if (!restartMenu.contains(target) && !btnRestart.contains(target)) {
     restartMenu.classList.add("hidden");
@@ -1679,6 +1736,7 @@ modePickerBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   attachMenu.classList.add("hidden");
   closeModelMenu();
+  closeTeamModelMenus();
   closeLangMenu();
   const willOpen = modeMenu.classList.contains("hidden");
   if (willOpen) {
@@ -1695,25 +1753,22 @@ function closeModelMenu(): void {
   modelPickerBtn.setAttribute("aria-expanded", "false");
 }
 
-function renderModelPicker(): void {
-  const list =
-    availableModels.length > 0
-      ? availableModels
-      : [{ modelId: currentModelId || "auto", name: currentModelId || "Auto" }];
-  const active = list.find((m) => m.modelId === currentModelId) || list[0];
-  const activeLabel = active.displayName || active.name || active.modelId;
+function closeTeamModelMenus(): void {
+  teamLeadModelMenu?.classList.add("hidden");
+  teamLeadModelBtn?.setAttribute("aria-expanded", "false");
+  teamWorkerModelMenu?.classList.add("hidden");
+  teamWorkerModelBtn?.setAttribute("aria-expanded", "false");
+}
 
-  modelPickerLabel.textContent = activeLabel;
-  modelPickerBtn.title = `${t(getUiLocale(), "modelMenuHeader")}: ${activeLabel}${active.description ? ` (${active.description})` : ""}`;
-
+function buildGroupedModelMenuHtml(list: ModelOption[], activeId: string, headerText: string): string {
   const groups = groupModelsByFamily(list);
-  modelMenu.innerHTML = `
-    <div class="mode-menu-header">${escapeHtml(t(getUiLocale(), "modelMenuHeader"))}</div>
+  return `
+    <div class="mode-menu-header">${escapeHtml(headerText)}</div>
     ${groups
       .map((g) => {
         if (g.variants.length === 1 && !g.variants[0].shortLabel) {
           const m = g.variants[0].model;
-          const isActive = m.modelId === active.modelId;
+          const isActive = m.modelId === activeId;
           return `
             <button type="button" class="mode-menu-item${isActive ? " is-active" : ""}" data-model-id="${escapeHtml(m.modelId)}" role="option" aria-selected="${isActive}">
               <span class="mode-item-icon model-menu-spark">✦</span>
@@ -1725,7 +1780,7 @@ function renderModelPicker(): void {
             </button>
           `;
         }
-        const familyActive = g.variants.some((v) => v.model.modelId === active.modelId);
+        const familyActive = g.variants.some((v) => v.model.modelId === activeId);
         return `
           <div class="model-group-row${familyActive ? " is-active" : ""}">
             <div class="model-group-head">
@@ -1735,7 +1790,7 @@ function renderModelPicker(): void {
             <div class="model-variant-pills">
               ${g.variants
                 .map((v) => {
-                  const isActive = v.model.modelId === active.modelId;
+                  const isActive = v.model.modelId === activeId;
                   return `<button type="button" class="model-variant-pill${isActive ? " is-active" : ""}" data-model-id="${escapeHtml(v.model.modelId)}" role="option" aria-selected="${isActive}" title="${escapeHtml(v.model.displayName || v.model.name || v.model.modelId)}">${escapeHtml(v.shortLabel || v.model.modelId)}</button>`;
                 })
                 .join("")}
@@ -1745,6 +1800,103 @@ function renderModelPicker(): void {
       })
       .join("")}
   `;
+}
+
+function formatTeamModelShortLabel(m: ModelOption): string {
+  const full = m.displayName || m.name || m.modelId;
+  return full.replace(/^Gemini\s+(?:4\s+)?/i, "").trim() || full;
+}
+
+function clampMenuIntoViewport(menu: HTMLElement): void {
+  menu.style.transform = "";
+  const rect = menu.getBoundingClientRect();
+  const pad = 8;
+  let shiftX = 0;
+  if (rect.right > window.innerWidth - pad) {
+    shiftX = window.innerWidth - pad - rect.right;
+  }
+  if (rect.left + shiftX < pad) {
+    shiftX += pad - (rect.left + shiftX);
+  }
+  if (shiftX !== 0) {
+    menu.style.transform = `translateX(${Math.round(shiftX)}px)`;
+  }
+}
+
+function getTeamModelCandidates(): ModelOption[] {
+  const list: ModelOption[] = availableModels.filter((m) => m.modelId !== "auto").map((m) => ({ ...m }));
+  const friendlyNames: Record<string, string> = {
+    "gemini-4-neon-medium": "Gemini 4 Neon (Medium)",
+    "gemini-helium-high": "Gemini Helium (High)",
+  };
+  const ensureModel = (id: string) => {
+    const trimmed = id.trim();
+    if (!trimmed) return;
+    if (!list.some((m) => m.modelId === trimmed)) {
+      const label = friendlyNames[trimmed] || trimmed;
+      list.push({ modelId: trimmed, name: label, displayName: label });
+    }
+  };
+  if (list.length === 0) {
+    ensureModel("gemini-4-neon-medium");
+    ensureModel("gemini-helium-high");
+  }
+  ensureModel(teamLeadModelId);
+  ensureModel(teamWorkerModelId);
+  return list;
+}
+
+function renderTeamModelPickers(): void {
+  const loc = getUiLocale();
+  const list = getTeamModelCandidates();
+
+  const renderOne = (
+    role: "lead" | "worker",
+    btn: HTMLButtonElement | null,
+    labelEl: HTMLElement | null,
+    menuEl: HTMLElement | null,
+    selectedId: string,
+    headerKey: "teamLeadModelHeader" | "teamWorkerModelHeader"
+  ) => {
+    if (!btn || !labelEl || !menuEl) return;
+    const active = list.find((m) => m.modelId === selectedId) || list[0];
+    const fullName = active.displayName || active.name || active.modelId;
+    labelEl.textContent = formatTeamModelShortLabel(active);
+    btn.title = `${t(loc, headerKey)}: ${fullName}`;
+    menuEl.innerHTML = buildGroupedModelMenuHtml(list, active.modelId, t(loc, headerKey));
+    menuEl.querySelectorAll<HTMLButtonElement>("[data-model-id]").forEach((optBtn) => {
+      optBtn.addEventListener("click", () => {
+        const nextId = optBtn.getAttribute("data-model-id");
+        closeTeamModelMenus();
+        if (!nextId) return;
+        if (role === "lead" && nextId !== teamLeadModelId) {
+          teamLeadModelId = nextId;
+          renderTeamModelPickers();
+          post({ type: "orchestratorSetModels", leadModel: nextId });
+        } else if (role === "worker" && nextId !== teamWorkerModelId) {
+          teamWorkerModelId = nextId;
+          renderTeamModelPickers();
+          post({ type: "orchestratorSetModels", workerModel: nextId });
+        }
+      });
+    });
+  };
+
+  renderOne("lead", teamLeadModelBtn, teamLeadModelLabel, teamLeadModelMenu, teamLeadModelId, "teamLeadModelHeader");
+  renderOne("worker", teamWorkerModelBtn, teamWorkerModelLabel, teamWorkerModelMenu, teamWorkerModelId, "teamWorkerModelHeader");
+}
+
+function renderModelPicker(): void {
+  const list =
+    availableModels.length > 0
+      ? availableModels
+      : [{ modelId: currentModelId || "auto", name: currentModelId || "Auto" }];
+  const active = list.find((m) => m.modelId === currentModelId) || list[0];
+  const activeLabel = active.displayName || active.name || active.modelId;
+
+  modelPickerLabel.textContent = activeLabel;
+  modelPickerBtn.title = `${t(getUiLocale(), "modelMenuHeader")}: ${activeLabel}${active.description ? ` (${active.description})` : ""}`;
+  modelMenu.innerHTML = buildGroupedModelMenuHtml(list, active.modelId, t(getUiLocale(), "modelMenuHeader"));
 
   modelMenu.querySelectorAll<HTMLButtonElement>("[data-model-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1760,10 +1912,43 @@ function renderModelPicker(): void {
   });
 }
 
+teamLeadModelBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  attachMenu.classList.add("hidden");
+  closeModeMenu();
+  closeModelMenu();
+  closeLangMenu();
+  const willOpen = teamLeadModelMenu?.classList.contains("hidden");
+  closeTeamModelMenus();
+  if (willOpen && teamLeadModelMenu) {
+    renderTeamModelPickers();
+    teamLeadModelMenu.classList.remove("hidden");
+    clampMenuIntoViewport(teamLeadModelMenu);
+    teamLeadModelBtn.setAttribute("aria-expanded", "true");
+  }
+});
+
+teamWorkerModelBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  attachMenu.classList.add("hidden");
+  closeModeMenu();
+  closeModelMenu();
+  closeLangMenu();
+  const willOpen = teamWorkerModelMenu?.classList.contains("hidden");
+  closeTeamModelMenus();
+  if (willOpen && teamWorkerModelMenu) {
+    renderTeamModelPickers();
+    teamWorkerModelMenu.classList.remove("hidden");
+    clampMenuIntoViewport(teamWorkerModelMenu);
+    teamWorkerModelBtn.setAttribute("aria-expanded", "true");
+  }
+});
+
 modelPickerBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   attachMenu.classList.add("hidden");
   closeModeMenu();
+  closeTeamModelMenus();
   closeLangMenu();
   const willOpen = modelMenu.classList.contains("hidden");
   if (willOpen) {
@@ -1827,6 +2012,7 @@ function closeAllPopovers(): void {
   attachMenu.classList.add("hidden");
   closeModeMenu();
   closeModelMenu();
+  closeTeamModelMenus();
   closeLangMenu();
   restartMenu.classList.add("hidden");
   btnRestart.setAttribute("aria-expanded", "false");
@@ -2281,6 +2467,31 @@ function submitPrompt(): void {
     return;
   }
 
+  if (currentStatus === "starting") {
+    if (!trimmed && pendingImages.length === 0 && pendingTags.length === 0) {
+      return;
+    }
+    pendingPromptOnReady = pendingPromptOnReady
+      ? {
+          text: [pendingPromptOnReady.text.trim(), text.trim()].filter(Boolean).join("\n\n"),
+          images: [...pendingPromptOnReady.images, ...pendingImages],
+          tags: [...pendingPromptOnReady.tags, ...pendingTags],
+        }
+      : {
+          text,
+          images: [...pendingImages],
+          tags: [...pendingTags],
+        };
+    closeAutocomplete();
+    promptInput.value = "";
+    resizeTextarea();
+    pendingImages = [];
+    pendingTags = [];
+    renderAttachmentTray();
+    renderBootPendingBar();
+    return;
+  }
+
   if (currentStatus !== "ready") return;
   if (!trimmed && pendingImages.length === 0 && pendingTags.length === 0) {
     return;
@@ -2586,7 +2797,7 @@ function updateActiveModelIndicator(runningLabel?: string): void {
 
 function setStreamingState(streaming: boolean, runningLabel?: string): void {
   isStreaming = streaming;
-  btnSend.disabled = currentStatus !== "ready";
+  syncCliReadinessUI();
   if (streaming) {
     btnSend.classList.remove("hidden");
     btnSend.classList.add("is-queue");
@@ -2597,7 +2808,7 @@ function setStreamingState(streaming: boolean, runningLabel?: string): void {
     btnSend.classList.remove("hidden");
     btnSend.classList.remove("is-queue");
     btnSend.title = t(getUiLocale(), "sendBtnTitle");
-    btnStop.classList.add("hidden");
+    btnStop.classList.toggle("hidden", !(composerExecMode === "harness" && harnessPanel.isRunning()));
     btnStop.title = t(getUiLocale(), "stopBtnTitle");
   }
   updateActiveModelIndicator(runningLabel);
@@ -2609,8 +2820,203 @@ function setStreamingState(streaming: boolean, runningLabel?: string): void {
   }
 }
 
+function renderBootPendingBar(): void {
+  if (!bootPendingBar || !bootPendingText || !btnCancelBootPending) return;
+  const loc = getUiLocale();
+  if (!pendingPromptOnReady || composerExecMode === "harness") {
+    bootPendingBar.classList.add("hidden");
+    bootPendingText.textContent = "";
+    return;
+  }
+  const preview = pendingPromptOnReady.text.trim().replace(/\s+/g, " ");
+  const shortPreview = preview.length > 48 ? `${preview.slice(0, 48)}…` : preview;
+  const attachmentCount = pendingPromptOnReady.images.length + pendingPromptOnReady.tags.length;
+  const suffix = shortPreview
+    ? `: "${shortPreview}"`
+    : attachmentCount > 0
+    ? ` (${attachmentCount})`
+    : "";
+  bootPendingText.textContent = `${t(loc, "bootPendingSendLabel")}${suffix}`;
+  btnCancelBootPending.textContent = t(loc, "bootCancelPendingBtn");
+  const sp = bootPendingBar.querySelector<HTMLElement>(".boot-spinner");
+  if (sp) {
+    sp.classList.toggle("hidden", currentStatus !== "starting");
+  }
+  bootPendingBar.classList.remove("hidden");
+}
+
+function syncCliReadinessUI(): void {
+  const loc = getUiLocale();
+  const isHarness = composerExecMode === "harness";
+  const isStarting = currentStatus === "starting";
+  const isError = currentStatus === "error";
+  const isStopped = currentStatus === "stopped";
+  const isReady = currentStatus === "ready";
+  const lockChatControls = !isHarness && !isReady;
+  const disabledTip = t(loc, "bootDisabledTooltip");
+
+  const setBtnLocked = (el: HTMLButtonElement, locked: boolean, defaultTitle: string) => {
+    el.disabled = locked;
+    el.classList.toggle("is-cli-loading", locked);
+    if (locked) {
+      el.title = disabledTip;
+    } else if (defaultTitle) {
+      el.title = defaultTitle;
+    }
+  };
+
+  setBtnLocked(btnHistory, lockChatControls, t(loc, "btnHistoryTitle"));
+  setBtnLocked(btnNewChat, lockChatControls, t(loc, "btnNewChatTitle"));
+  setBtnLocked(modelPickerBtn, lockChatControls, t(loc, "modelPickerTitle"));
+  setBtnLocked(modePickerBtn, lockChatControls, t(loc, "modePickerTitle"));
+
+  if (lockChatControls) {
+    closeModelMenu();
+    closeModeMenu();
+  }
+
+  composerCard?.classList.toggle("is-cli-booting", !isHarness && isStarting);
+  if (!isHarness) {
+    promptInput.placeholder = isStarting
+      ? t(loc, "bootComposerPlaceholder")
+      : t(loc, "composerPlaceholder");
+  }
+  btnSend.disabled = isHarness ? false : !(isReady || isStarting);
+
+  // Update central boot card inside #emptyState
+  if (emptyReadyView && emptyBootView) {
+    const showBootCard = !isReady;
+    emptyReadyView.classList.toggle("hidden", showBootCard);
+    emptyBootView.classList.toggle("hidden", !showBootCard);
+    emptyBootView.classList.toggle("is-error", isError || isStopped);
+    if (bootCardSpinner) {
+      bootCardSpinner.classList.toggle("hidden", !isStarting);
+    }
+    if (bootCardProgress) {
+      bootCardProgress.classList.toggle("hidden", !isStarting);
+    }
+    if (bootCardTitle) {
+      bootCardTitle.textContent = isStarting
+        ? t(loc, "bootCardTitle")
+        : t(loc, "bootCardErrorTitle");
+    }
+    if (bootCardStep) {
+      bootCardStep.textContent = isStarting
+        ? lastStatusMessage || t(loc, "bootStep1")
+        : lastStatusMessage || t(loc, isError ? "phaseError" : "phaseStopped");
+    }
+    if (bootCardHint) {
+      bootCardHint.textContent = t(loc, "bootCardTeamHint");
+    }
+    if (btnBootSwitchTeam) {
+      btnBootSwitchTeam.textContent = t(loc, "bootSwitchTeamBtn");
+    }
+    if (btnBootRetry) {
+      btnBootRetry.textContent = t(loc, "bootRetryBtn");
+      btnBootRetry.classList.toggle("hidden", isStarting && !isBootSlow);
+    }
+  }
+
+  // Update top status banner with spinner, progress bar, and optional retry action
+  if (isReady) {
+    statusBanner.className = "status-banner hidden";
+    statusBanner.textContent = "";
+  } else {
+    statusBanner.className = `status-banner ${
+      isStarting ? "is-starting" : isError ? "error" : "is-stopped"
+    }`;
+    statusBanner.textContent = "";
+    const row = document.createElement("div");
+    row.className = "status-banner-row";
+
+    if (isStarting) {
+      const sp = document.createElement("span");
+      sp.className = "boot-spinner is-sm";
+      sp.setAttribute("aria-hidden", "true");
+      row.appendChild(sp);
+    }
+
+    const txt = document.createElement("span");
+    txt.className = "status-banner-text";
+    txt.textContent = isStarting
+      ? lastStatusMessage || t(loc, "phaseStarting")
+      : lastStatusMessage || t(loc, isError ? "phaseError" : "phaseStopped");
+    row.appendChild(txt);
+
+    if (isError || isStopped || (isStarting && isBootSlow)) {
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "mini-btn status-banner-btn";
+      retryBtn.textContent = t(loc, "bootRetryBtn");
+      retryBtn.addEventListener("click", () => {
+        post({ type: "restartCli" });
+      });
+      row.appendChild(retryBtn);
+    }
+
+    statusBanner.appendChild(row);
+
+    if (isStarting) {
+      const track = document.createElement("div");
+      track.className = "status-banner-progress";
+      const bar = document.createElement("span");
+      bar.className = "boot-progress-bar";
+      track.appendChild(bar);
+      statusBanner.appendChild(track);
+    }
+  }
+
+  renderBootPendingBar();
+}
+
+btnBootSwitchTeam?.addEventListener("click", () => {
+  closeAllOverlays();
+  if (composerExecMode !== "harness") {
+    composerExecMode = "harness";
+    syncComposerExecModeUI();
+  }
+  promptInput.focus();
+});
+
+btnBootRetry?.addEventListener("click", () => {
+  post({ type: "restartCli" });
+});
+
+btnCancelBootPending?.addEventListener("click", () => {
+  if (!pendingPromptOnReady) return;
+  promptInput.value = pendingPromptOnReady.text;
+  pendingImages = [...pendingPromptOnReady.images];
+  pendingTags = [...pendingPromptOnReady.tags];
+  pendingPromptOnReady = null;
+  renderAttachmentTray();
+  resizeTextarea();
+  renderBootPendingBar();
+  promptInput.focus();
+});
+
 function updateConnectionStatus(status: ConnectionStatus, message?: string): void {
   currentStatus = status;
+  lastStatusMessage = message || "";
+
+  if (status === "starting") {
+    if (bootSlowTimerId === null) {
+      isBootSlow = false;
+      bootSlowTimerId = window.setTimeout(() => {
+        bootSlowTimerId = null;
+        if (currentStatus === "starting") {
+          isBootSlow = true;
+          syncCliReadinessUI();
+        }
+      }, 12000);
+    }
+  } else {
+    if (bootSlowTimerId !== null) {
+      clearTimeout(bootSlowTimerId);
+      bootSlowTimerId = null;
+    }
+    isBootSlow = false;
+  }
+
   if (!latestRuntime) {
     processPhaseDot.className = `process-phase-dot ${
       status === "ready" ? "ready" : status === "starting" ? "warn" : status === "error" ? "error" : "stopped"
@@ -2631,19 +3037,34 @@ function updateConnectionStatus(status: ConnectionStatus, message?: string): voi
   }
   if ((status === "stopped" || status === "error") && isStreaming) {
     finishAssistantTurn("error", message || t(getUiLocale(), "phaseStopped"));
-  } else {
-    btnSend.disabled = status !== "ready";
   }
   if (currentQueue.length > 0 && queuePaused) {
     renderQueueTray();
   }
 
-  if (status === "error" || (status === "starting" && message)) {
-    statusBanner.textContent = message || "";
-    statusBanner.className = `status-banner ${status === "error" ? "error" : ""}`;
-  } else {
-    statusBanner.className = "status-banner hidden";
-    statusBanner.textContent = "";
+  syncCliReadinessUI();
+
+  if (status === "ready" && pendingPromptOnReady) {
+    const queued = pendingPromptOnReady;
+    pendingPromptOnReady = null;
+    renderBootPendingBar();
+    const trimmed = queued.text.trim();
+    if (trimmed) {
+      if (promptHistory.length === 0 || promptHistory[promptHistory.length - 1] !== trimmed) {
+        promptHistory.push(trimmed);
+        if (promptHistory.length > MAX_PROMPT_HISTORY) {
+          promptHistory.shift();
+        }
+      }
+    }
+    historyIndex = -1;
+    draftPromptText = "";
+    post({
+      type: "sendPrompt",
+      text: queued.text,
+      images: queued.images,
+      tags: queued.tags,
+    });
   }
 }
 
@@ -3121,13 +3542,22 @@ function openLightbox(src: string): void {
 // タイムライン描画
 function clearTimeline(): void {
   cancelScheduledRender(activeTurn);
-  timeline.innerHTML = "";
-  timeline.appendChild(emptyState);
+  for (const child of Array.from(timeline.children)) {
+    if (child.id !== "harnessTimelineCard") {
+      child.remove();
+    }
+  }
+  if (!timeline.contains(emptyState)) {
+    timeline.prepend(emptyState);
+  }
   emptyState.classList.remove("hidden");
   activeTurn = null;
   turnCounter = 0;
   clearPermissionQueue();
   setStreamingState(false);
+  if (composerExecMode === "harness" && !timeline.querySelector("#harnessTimelineCard")) {
+    harnessPanel.rerender();
+  }
 }
 
 /** タイムラインの DOM ノードと Base64 画像が無限に蓄積しないよう上限件数でトリミングする */
@@ -3972,6 +4402,7 @@ function renderModelAndModeSelects(
   availableModels = models;
   currentModelId = activeModelId || "auto";
   renderModelPicker();
+  renderTeamModelPickers();
 
   availableModes = modes;
   currentModeIdState = currentModeId || "auto";
@@ -4012,63 +4443,46 @@ function renderQuota(q: QuotaState): void {
     hasDailyLimit && q.dailyLimit ? Math.max(0, q.dailyLimit - q.dailyRequests) : null;
   const dailyLevel = getLevelClass(dailyPct);
   const agy = q.agyQuota;
-  const hasAgy5h = typeof agy?.geminiFiveHourPct === "number";
-  const hasAgyWeekly = typeof agy?.geminiWeeklyPct === "number";
-
-  const ring1Pct = hasAgy5h
-    ? Math.max(0, Math.min(100, Math.round(agy!.geminiFiveHourPct! * 10) / 10))
-    : ctxPct;
-  const ring1UsedPct = hasAgy5h
-    ? Math.max(0, Math.min(100, Math.round((100 - agy!.geminiFiveHourPct!) * 10) / 10))
-    : ctxPct;
-  const ring1Level = hasAgy5h ? getRemainingLevelClass(ring1Pct) : getLevelClass(ring1Pct);
-  const ring1Visual = ring1Pct > 0 ? Math.max(ring1Pct, 4) : 0;
-  const ring1Offset = QUOTA_RING_CIRCUMFERENCE * (1 - ring1Visual / 100);
-
-  const ring2Pct = hasAgyWeekly
-    ? Math.max(0, Math.min(100, Math.round(agy!.geminiWeeklyPct! * 10) / 10))
-    : dailyPct;
-  const ring2UsedPct = hasAgyWeekly
-    ? Math.max(0, Math.min(100, Math.round((100 - agy!.geminiWeeklyPct!) * 10) / 10))
-    : dailyPct;
-  const ring2Active = hasAgyWeekly || hasDailyLimit;
-  const ring2Level = hasAgyWeekly ? getRemainingLevelClass(ring2Pct) : getLevelClass(ring2Pct);
-  const ring2Visual = ring2Active && ring2Pct > 0 ? Math.max(ring2Pct, 4) : 0;
-  const ring2Offset = QUOTA_RING_CIRCUMFERENCE * (1 - ring2Visual / 100);
-
-  quotaCtxRing.setAttribute("stroke-dasharray", QUOTA_RING_CIRCUMFERENCE.toFixed(2));
-  quotaCtxRing.setAttribute("stroke-dashoffset", ring1Offset.toFixed(2));
-  quotaCtxRing.setAttribute("class", `quota-ring-progress ${ring1Level}`.trim());
-
-  quotaDailyRing.setAttribute("stroke-dasharray", QUOTA_RING_CIRCUMFERENCE.toFixed(2));
-  quotaDailyRing.setAttribute("stroke-dashoffset", ring2Offset.toFixed(2));
-  quotaDailyRing.setAttribute(
-    "class",
-    `quota-ring-progress ${ring2Active ? ring2Level : "muted"}`.trim()
-  );
 
   const fmtQuotaLeft = (pct: number) =>
     loc === "vi" ? `còn ${pct}%` : loc === "ja" ? `残り ${pct}%` : `${pct}% left`;
   const fmtQuotaUsed = (pct: number) =>
     loc === "vi" ? `đã dùng ${pct}%` : loc === "ja" ? `使用済 ${pct}%` : `${pct}% used`;
+  const weeklyTipLabel = loc === "vi" ? "1 tuần" : loc === "ja" ? "週間" : "1w";
 
-  const ctxTooltip = hasAgy5h
-    ? `Gemini 5h: ${fmtQuotaLeft(agy!.geminiFiveHourPct!)} (${fmtQuotaUsed(ring1UsedPct)})` +
-      (typeof agy?.claudeFiveHourPct === "number" ? ` · Claude/GPT: ${fmtQuotaLeft(agy.claudeFiveHourPct)}` : "")
-    : q.contextLimit > 0
-      ? `${t(loc, "quotaCtxTooltip", { pct: ctxPct })} (${formatNum(q.contextUsed)} / ${formatNum(q.contextLimit)} tok)`
-      : `${t(loc, "quotaUsedLabel")} ${formatNum(q.contextUsed)} tok`;
-  const dailyTooltip = hasAgyWeekly
-    ? `Gemini ${loc === "vi" ? "Tuần" : loc === "ja" ? "週間" : "Weekly"}: ${fmtQuotaLeft(agy!.geminiWeeklyPct!)} (${fmtQuotaUsed(ring2UsedPct)})` +
-      (typeof agy?.claudeWeeklyPct === "number" ? ` · Claude/GPT: ${fmtQuotaLeft(agy.claudeWeeklyPct)}` : "")
-    : hasDailyLimit && q.dailyLimit
-      ? `${t(loc, "quotaDailyTooltip", { pct: dailyPct })} (${formatNum(q.dailyRequests)} / ${formatNum(q.dailyLimit)})`
-      : `${t(loc, "quotaRequestsLabel")} ${formatNum(q.dailyRequests)} (${t(loc, "quotaMeasuring")})`;
+  const updateIndicator = (
+    wrap: HTMLElement,
+    el: SVGCircleElement,
+    isPie: boolean,
+    baseCls: string,
+    pctRaw: number | undefined,
+    label: string
+  ) => {
+    const circ = isPie ? QUOTA_PIE_CIRCUMFERENCE : QUOTA_RING_CIRCUMFERENCE;
+    const hasVal = typeof pctRaw === "number" && Number.isFinite(pctRaw);
+    const pct = hasVal ? Math.max(0, Math.min(100, Math.round(pctRaw! * 10) / 10)) : 0;
+    const usedPct = hasVal ? Math.max(0, Math.min(100, Math.round((100 - pct) * 10) / 10)) : 0;
+    const visual = hasVal && pct > 0 ? Math.max(pct, 5) : 0;
+    const offset = circ * (1 - visual / 100);
+    const statusCls = !hasVal ? "is-muted" : pct < 10 ? "is-crit" : pct < 25 ? "is-warn" : "";
+    el.setAttribute("stroke-dasharray", circ.toFixed(2));
+    el.setAttribute("stroke-dashoffset", offset.toFixed(2));
+    el.setAttribute(
+      "class",
+      `${isPie ? "quota-pie-progress" : "quota-ring-progress"} ${baseCls} ${statusCls}`.trim()
+    );
+    wrap.classList.toggle("is-empty-crit", hasVal && pct === 0);
+    const tip = hasVal
+      ? `${label}: ${fmtQuotaLeft(pct)} (${fmtQuotaUsed(usedPct)})`
+      : `${label}: ${t(loc, "quotaMeasuring")}`;
+    wrap.dataset.tooltip = tip;
+    wrap.setAttribute("aria-label", tip);
+  };
 
-  quotaCtxWrap.dataset.tooltip = ctxTooltip;
-  quotaCtxWrap.setAttribute("aria-label", ctxTooltip);
-  quotaDailyWrap.dataset.tooltip = dailyTooltip;
-  quotaDailyWrap.setAttribute("aria-label", dailyTooltip);
+  updateIndicator(quotaGem5hWrap, quotaGem5hFill, true, "is-gem-5h", agy?.geminiFiveHourPct, "Gemini 5h");
+  updateIndicator(quotaGem1wWrap, quotaGem1wRing, false, "is-gem-1w", agy?.geminiWeeklyPct, `Gemini ${weeklyTipLabel}`);
+  updateIndicator(quotaCla5hWrap, quotaCla5hFill, true, "is-cla-5h", agy?.claudeFiveHourPct, "Claude 5h");
+  updateIndicator(quotaCla1wWrap, quotaCla1wRing, false, "is-cla-1w", agy?.claudeWeeklyPct, `Claude ${weeklyTipLabel}`);
   btnQuota.removeAttribute("title");
 
   const totalModelTokens = q.modelUsage.reduce(
@@ -4575,6 +4989,9 @@ window.addEventListener("message", (event: MessageEvent<ExtensionToWebviewMessag
       renderReplyLanguageUI();
       applyUiLocaleToDom();
       renderFolderTrustBanner(msg.folderTrust);
+      if (msg.orchestratorState?.leadModel) teamLeadModelId = msg.orchestratorState.leadModel;
+      if (msg.orchestratorState?.workerModel) teamWorkerModelId = msg.orchestratorState.workerModel;
+      renderTeamModelPickers();
       harnessPanel.applyState(msg.orchestratorState);
       if (msg.promptQueue) {
         currentQueue = msg.promptQueue;
@@ -4621,6 +5038,9 @@ window.addEventListener("message", (event: MessageEvent<ExtensionToWebviewMessag
       break;
     }
     case "orchestratorStateUpdated": {
+      if (msg.orchestratorState?.leadModel) teamLeadModelId = msg.orchestratorState.leadModel;
+      if (msg.orchestratorState?.workerModel) teamWorkerModelId = msg.orchestratorState.workerModel;
+      renderTeamModelPickers();
       harnessPanel.applyState(msg.orchestratorState);
       break;
     }
@@ -4840,7 +5260,11 @@ window.addEventListener("message", (event: MessageEvent<ExtensionToWebviewMessag
       break;
     }
     case "notify": {
-      appendSystemNotice(msg.message, msg.level);
+      if (composerExecMode === "harness") {
+        harnessPanel.showNotice(msg.message, msg.level);
+      } else {
+        appendSystemNotice(msg.message, msg.level);
+      }
       break;
     }
   }
