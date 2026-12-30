@@ -4,11 +4,14 @@ import path from "node:path";
 import type {
   ComplexityAssessment,
   DagTask,
+  ExecutionStrategy,
+  RequestCategory,
   ReviewFinding,
   RunFlowTier,
   RunSpec,
   SpecValidationIssue,
   TaskDag,
+  TriageDecision,
 } from "./types.js";
 
 function normalizePosix(p: string): string {
@@ -102,6 +105,246 @@ export interface EffectiveComplexity {
   suggestedTasks: DagTask[];
 }
 
+export const VALID_REQUEST_CATEGORIES = new Set<RequestCategory>([
+  "qa_or_audit",
+  "prototype_demo",
+  "docs_or_config",
+  "micro_fix",
+  "single_feature",
+  "bug_investigation",
+  "multi_change",
+  "complex_system",
+  "unknown",
+]);
+
+export const VALID_EXECUTION_STRATEGIES = new Set<ExecutionStrategy>([
+  "direct_execute",
+  "light_flow",
+  "standard_flow",
+  "full_rigor",
+]);
+
+const STRATEGY_RANK: Record<ExecutionStrategy, number> = {
+  direct_execute: 0,
+  light_flow: 1,
+  standard_flow: 2,
+  full_rigor: 3,
+};
+
+const HIGH_RISK_SIGNALS = new Set([
+  "auth",
+  "security",
+  "database",
+  "migration",
+  "payment",
+  "billing",
+  "crypto",
+  "data_loss",
+]);
+
+const MED_RISK_SIGNALS = new Set([
+  "shared_contract",
+  "delete_files",
+  "concurrency",
+  "build_config",
+  "unclear_requirement",
+  "cross_module",
+  "external_api",
+]);
+
+export const SENSITIVE_PATH_RE =
+  /(?:^|\/)(?:\.env(?:\.|$)|prisma\/schema\.prisma|(?:migrations?|auth|security|crypto|permissions?|payments?|billing|secrets?|credentials?|guards?)\/|\.github\/workflows\/|package\.json$|tsconfig(?:\.[^/]+)?\.json$|esbuild\.[^/]+$|[^/]*(?:auth|security|crypto|permission|payment|billing|secret|credential|hook|guard)[^/]*\.(?:ts|tsx|js|jsx|mjs|cjs|py|cs|go|rs)|.*\.sql$)/i;
+
+const NON_SOURCE_DOC_RE = /\.(?:md|mdx|txt|rst|adoc|png|jpg|jpeg|webp|svg|pdf)$/i;
+
+function maxStrategy(a: ExecutionStrategy, b: ExecutionStrategy): ExecutionStrategy {
+  return STRATEGY_RANK[a] >= STRATEGY_RANK[b] ? a : b;
+}
+
+export function strategyToTier(strategy: ExecutionStrategy): RunFlowTier {
+  if (strategy === "full_rigor") return "large";
+  if (strategy === "standard_flow") return "medium";
+  return "small";
+}
+
+function defaultStrategyForCategory(category: RequestCategory): ExecutionStrategy {
+  switch (category) {
+    case "micro_fix":
+      return "direct_execute";
+    case "qa_or_audit":
+    case "prototype_demo":
+    case "docs_or_config":
+      return "light_flow";
+    case "single_feature":
+      return "light_flow";
+    case "bug_investigation":
+    case "multi_change":
+    case "unknown":
+      return "standard_flow";
+    case "complex_system":
+      return "full_rigor";
+  }
+}
+
+/**
+ * Safely normalize an AI triage output (or failure/unrecognized payload) into a valid
+ * TriageDecision. Never throws: unknown/invalid payloads ALWAYS fall back cleanly to
+ * `category: "unknown"` + `strategy: "standard_flow"` so runs never crash on intake.
+ */
+export function normalizeTriageDecision(
+  raw: unknown,
+  fallbackReason?: string
+): TriageDecision {
+  const obj = raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : null;
+
+  if (!obj) {
+    return {
+      category: "unknown",
+      strategy: "standard_flow",
+      tier: "medium",
+      shouldModifySourceCode: true,
+      impactedAreas: [],
+      riskSignals: ["triage_fallback"],
+      reason: fallbackReason?.trim() || "Could not classify request; using safe standard flow.",
+      source: "fallback",
+    };
+  }
+
+  const rawCat = typeof obj.category === "string" ? obj.category.trim().toLowerCase() : "";
+  const category: RequestCategory = VALID_REQUEST_CATEGORIES.has(rawCat as RequestCategory)
+    ? (rawCat as RequestCategory)
+    : "unknown";
+  const unrecognizedCat = rawCat.length > 0 && category === "unknown" && rawCat !== "unknown";
+
+  const rawStrat = typeof obj.strategy === "string" ? obj.strategy.trim().toLowerCase() : "";
+  let strategy: ExecutionStrategy = VALID_EXECUTION_STRATEGIES.has(rawStrat as ExecutionStrategy)
+    ? (rawStrat as ExecutionStrategy)
+    : defaultStrategyForCategory(category);
+
+  const impactedAreas = Array.isArray(obj.impactedAreas)
+    ? obj.impactedAreas
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .map((v) => v.trim())
+        .slice(0, 16)
+    : [];
+  const riskSignals = Array.isArray(obj.riskSignals)
+    ? Array.from(
+        new Set(
+          obj.riskSignals
+            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+            .map((v) => v.trim().toLowerCase())
+        )
+      ).slice(0, 12)
+    : [];
+
+  // Enforce safe strategy floors per category & risk signal
+  if (category === "complex_system") {
+    strategy = maxStrategy(strategy, "full_rigor");
+  } else if (
+    category === "multi_change" ||
+    category === "bug_investigation" ||
+    category === "unknown"
+  ) {
+    strategy = maxStrategy(strategy, "standard_flow");
+  }
+  if (riskSignals.some((s) => HIGH_RISK_SIGNALS.has(s))) {
+    strategy = maxStrategy(strategy, category === "complex_system" ? "full_rigor" : "standard_flow");
+  } else if (riskSignals.some((s) => MED_RISK_SIGNALS.has(s))) {
+    strategy = maxStrategy(strategy, "light_flow");
+  }
+
+  // If AI listed a sensitive impacted file explicitly, never run direct_execute blindly
+  if (
+    strategy === "direct_execute" &&
+    impactedAreas.some((p) => SENSITIVE_PATH_RE.test(normalizePosix(p)))
+  ) {
+    strategy = "standard_flow";
+    if (!riskSignals.includes("sensitive_area")) riskSignals.push("sensitive_area");
+  }
+
+  const shouldModifySourceCode =
+    category === "qa_or_audit"
+      ? obj.shouldModifySourceCode === true
+      : obj.shouldModifySourceCode !== false;
+
+  const reasonBase =
+    typeof obj.reason === "string" && obj.reason.trim()
+      ? obj.reason.trim()
+      : unrecognizedCat
+      ? `Unrecognized category '${rawCat}'; defaulted safely to standard flow.`
+      : fallbackReason?.trim() || `Classified as ${category} -> ${strategy}.`;
+
+  const verificationHint =
+    typeof obj.verificationHint === "string" && obj.verificationHint.trim()
+      ? obj.verificationHint.trim().slice(0, 400)
+      : undefined;
+  const suggestedCheckCmd =
+    typeof obj.suggestedCheckCmd === "string" && obj.suggestedCheckCmd.trim()
+      ? obj.suggestedCheckCmd.trim().slice(0, 300)
+      : undefined;
+
+  return {
+    category,
+    strategy,
+    tier: strategyToTier(strategy),
+    shouldModifySourceCode,
+    impactedAreas,
+    riskSignals,
+    reason: reasonBase.slice(0, 300),
+    verificationHint,
+    suggestedCheckCmd,
+    source: unrecognizedCat ? "fallback" : "ai",
+  };
+}
+
+/**
+ * Post-execution 0-token safety net: checks actual changed files against the triage decision.
+ * If a fast-path task actually touched sensitive files, too many files, or violated a read-only
+ * `qa_or_audit` expectation, auto-escalate it into full Review + Final Acceptance.
+ */
+export function shouldAutoEscalateFromActualDiff(
+  decision: TriageDecision | undefined,
+  changedFiles: string[]
+): { escalate: boolean; reason?: string } {
+  if (!decision) return { escalate: false };
+  if (decision.strategy !== "direct_execute" && decision.strategy !== "light_flow") {
+    return { escalate: false };
+  }
+  const normalized = Array.from(
+    new Set(changedFiles.map((f) => normalizePosix(f)).filter(Boolean))
+  );
+  if (normalized.length === 0) return { escalate: false };
+
+  const sensitiveHits = normalized.filter((f) => SENSITIVE_PATH_RE.test(f));
+  if (sensitiveHits.length > 0) {
+    return {
+      escalate: true,
+      reason: `Touched sensitive file(s): ${sensitiveHits.slice(0, 4).join(", ")}`,
+    };
+  }
+
+  if (decision.category === "qa_or_audit" && !decision.shouldModifySourceCode) {
+    const codeEdits = normalized.filter((f) => !NON_SOURCE_DOC_RE.test(f));
+    if (codeEdits.length > 0) {
+      return {
+        escalate: true,
+        reason: `Read-only audit modified source file(s): ${codeEdits.slice(0, 4).join(", ")}`,
+      };
+    }
+  }
+
+  if (decision.strategy === "direct_execute" && normalized.length >= 4) {
+    return {
+      escalate: true,
+      reason: `Direct fix touched ${normalized.length} files (>= 4), upgrading to standard review.`,
+    };
+  }
+
+  return { escalate: false };
+}
+
 /**
  * Resolve effective execution complexity by combining the AI's codebase-grounded
  * self-assessment with deterministic safety guardrails so simple tasks stay fast
@@ -119,6 +362,14 @@ export function resolveEffectiveComplexity(
   const hasHighRiskAssumption =
     Array.isArray(spec.assumptions) && spec.assumptions.some((a) => a.risk === "high" && !a.confirmedByUser);
   const hasOpenQuestions = Array.isArray(spec.openQuestions) && spec.openQuestions.length > 0;
+  const hasSensitiveOrDeleteLoc =
+    Array.isArray(spec.requirements) &&
+    spec.requirements.some((r) =>
+      Array.isArray(r.changeLocations) &&
+      r.changeLocations.some(
+        (loc) => loc.kind === "delete" || SENSITIVE_PATH_RE.test(normalizePosix(loc.path || ""))
+      )
+    );
 
   const fallbackTier = currentFlowTier || classifyFlowTier(spec.originalRequest || "", spec);
   const ai: ComplexityAssessment | undefined = spec.complexity;
@@ -139,7 +390,8 @@ export function resolveEffectiveComplexity(
     reqCount >= 4 ||
     sharedCount >= 2 ||
     hasHighRiskAssumption ||
-    hasOpenQuestions
+    hasOpenQuestions ||
+    hasSensitiveOrDeleteLoc
   ) {
     if (tier === "small") overriddenByGuardrail = true;
     if (tier === "small") {

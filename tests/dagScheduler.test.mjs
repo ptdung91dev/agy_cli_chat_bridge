@@ -1673,4 +1673,80 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  it("handles AI triage fallback on error, direct_execute fast-path, and read-only audit final acceptance", async () => {
+    const { DagScheduler } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-triage-test-"));
+    try {
+      fs.writeFileSync(path.join(ws, "style.css"), "body { color: #fff; }\n", "utf8");
+      const sched = new DagScheduler({ workspaceRoot: ws });
+
+      // 1) Triage failure MUST fall back safely (never crash) to unknown + standard_flow
+      sched.runner.run = async () => ({
+        report: null,
+        structuredOutput: undefined,
+        rawResponse: "",
+        exitCode: 1,
+        error: "CLI timeout",
+        quotaExceeded: false,
+        timedOut: true,
+        usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+      });
+      const stFallback = makeBaseRunState(ws, "run-triage-fallback");
+      fs.mkdirSync(sched.getRunDir(stFallback.runId), { recursive: true });
+      const okFb = await sched.runTriageStage(stFallback, "lead-model");
+      assert.equal(okFb, true);
+      assert.equal(stFallback.triage.category, "unknown");
+      assert.equal(stFallback.triage.strategy, "standard_flow");
+      assert.equal(stFallback.triage.source, "fallback");
+      assert.equal(stFallback.tasks.length, 0);
+
+      // 2) micro_fix + direct_execute synthesizes spec + solo T1 task with "**" lease
+      sched.runner.run = async () => ({
+        report: null,
+        structuredOutput: {
+          category: "micro_fix",
+          strategy: "direct_execute",
+          shouldModifySourceCode: true,
+          impactedAreas: ["style.css"],
+          riskSignals: [],
+          reason: "Simple style tweak",
+        },
+        rawResponse: "",
+        exitCode: 0,
+        quotaExceeded: false,
+        timedOut: false,
+        usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 15 },
+      });
+      const stDirect = makeBaseRunState(ws, "run-triage-direct");
+      fs.mkdirSync(sched.getRunDir(stDirect.runId), { recursive: true });
+      const okDirect = await sched.runTriageStage(stDirect, "lead-model");
+      assert.equal(okDirect, true);
+      assert.equal(stDirect.triage.category, "micro_fix");
+      assert.equal(stDirect.triage.strategy, "direct_execute");
+      assert.ok(stDirect.specHash);
+      assert.equal(stDirect.tasks.length, 1);
+      assert.deepEqual(stDirect.tasks[0].task.ownedPaths, ["**"]);
+
+      // 3) Read-only qa_or_audit fast-passes Final Acceptance even with 0 touchedFiles
+      const stAudit = makeBaseRunState(ws, "run-triage-audit");
+      stAudit.triage = {
+        category: "qa_or_audit",
+        strategy: "light_flow",
+        tier: "small",
+        shouldModifySourceCode: false,
+        impactedAreas: [],
+        riskSignals: [],
+        reason: "Audit only",
+        source: "ai",
+      };
+      stAudit.touchedFiles = [];
+      stAudit.evidence = [];
+      fs.mkdirSync(sched.getRunDir(stAudit.runId), { recursive: true });
+      const okAudit = await sched.runFinalAcceptanceStage(stAudit, "lead-model");
+      assert.equal(okAudit, true);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
 });

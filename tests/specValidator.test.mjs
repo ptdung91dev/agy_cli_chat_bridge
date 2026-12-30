@@ -456,5 +456,109 @@ describe("specValidator & DAG scheduling", () => {
     assert.equal(effLegacy.aiAssessed, false);
     assert.equal(effLegacy.tier, "small");
     assert.equal(effLegacy.skipPlanner, false);
+
+    // 5) Sensitive path or delete guardrail prevents downgrading a 1-file risky change to small
+    const sensitiveSpec = {
+      ...smallSpec,
+      requirements: [
+        {
+          id: "R1",
+          text: "Update schema",
+          priority: "must",
+          changeLocations: [{ path: "prisma/schema.prisma", kind: "modify" }],
+          acceptance: [{ id: "R1-A1", how: "command", check: "npm test", expect: "pass" }],
+        },
+      ],
+      complexity: { tier: "small", score: 2, reason: "one file" },
+    };
+    const effSensitive = resolveEffectiveComplexity(sensitiveSpec);
+    assert.equal(effSensitive.tier, "medium");
+    assert.equal(effSensitive.overriddenByGuardrail, true);
+    assert.equal(effSensitive.skipSpecReview, false);
+    assert.equal(effSensitive.skipFinalAcceptor, false);
+  });
+
+  it("normalizes multi-category AI triage decisions, falls back safely on unknown/error, and auto-escalates risky diffs", async () => {
+    const {
+      normalizeTriageDecision,
+      shouldAutoEscalateFromActualDiff,
+    } = await loadBundledModule("src/orchestrator/specValidator.ts");
+    const { summarizeProjectContext } = await loadBundledModule("src/orchestrator/projectFingerprint.ts");
+
+    // Fallback on null/invalid/unrecognized payload (never throws)
+    const fbNull = normalizeTriageDecision(null, "CLI timed out");
+    assert.equal(fbNull.category, "unknown");
+    assert.equal(fbNull.strategy, "standard_flow");
+    assert.equal(fbNull.tier, "medium");
+    assert.equal(fbNull.source, "fallback");
+
+    const fbUnk = normalizeTriageDecision({ category: "alien_task", strategy: "direct_execute" });
+    assert.equal(fbUnk.category, "unknown");
+    assert.equal(fbUnk.strategy, "standard_flow");
+    assert.equal(fbUnk.source, "fallback");
+
+    // Safe floors per category & risk signals
+    const microClean = normalizeTriageDecision({
+      category: "micro_fix",
+      strategy: "direct_execute",
+      shouldModifySourceCode: true,
+      impactedAreas: ["webview/styles.css"],
+      riskSignals: [],
+      reason: "1-line color tweak",
+    });
+    assert.equal(microClean.strategy, "direct_execute");
+    assert.equal(microClean.source, "ai");
+
+    const microAuth = normalizeTriageDecision({
+      category: "micro_fix",
+      strategy: "direct_execute",
+      shouldModifySourceCode: true,
+      impactedAreas: ["src/auth/token.ts"],
+      riskSignals: ["auth"],
+      reason: "token check",
+    });
+    assert.equal(microAuth.strategy, "standard_flow");
+
+    const complexForced = normalizeTriageDecision({
+      category: "complex_system",
+      strategy: "direct_execute",
+      shouldModifySourceCode: true,
+      reason: "refactor core",
+    });
+    assert.equal(complexForced.strategy, "full_rigor");
+    assert.equal(complexForced.tier, "large");
+
+    const audit = normalizeTriageDecision({
+      category: "qa_or_audit",
+      strategy: "light_flow",
+      shouldModifySourceCode: false,
+      reason: "research report only",
+    });
+    assert.equal(audit.shouldModifySourceCode, false);
+    assert.equal(audit.strategy, "light_flow");
+
+    // Real-diff auto-escalation
+    assert.equal(shouldAutoEscalateFromActualDiff(microClean, ["webview/styles.css"]).escalate, false);
+    assert.equal(shouldAutoEscalateFromActualDiff(microClean, ["prisma/schema.prisma"]).escalate, true);
+    assert.equal(shouldAutoEscalateFromActualDiff(microClean, ["src/auth/login.ts"]).escalate, true);
+    assert.equal(
+      shouldAutoEscalateFromActualDiff(microClean, ["a.ts", "b.ts", "c.ts", "d.ts"]).escalate,
+      true
+    );
+    assert.equal(shouldAutoEscalateFromActualDiff(audit, ["RESEARCH.md"]).escalate, false);
+    assert.equal(shouldAutoEscalateFromActualDiff(audit, ["src/index.ts"]).escalate, true);
+
+    // summarizeProjectContext runs cleanly at 0 tokens
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-proj-ctx-"));
+    try {
+      fs.writeFileSync(path.join(ws, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }), "utf8");
+      fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+      fs.writeFileSync(path.join(ws, "src", "app.ts"), "export const ok = true;\n", "utf8");
+      const summary = summarizeProjectContext(ws);
+      assert.match(summary, /Project scale:\s*small/);
+      assert.match(summary, /Scripts:\s*test/);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
   });
 });

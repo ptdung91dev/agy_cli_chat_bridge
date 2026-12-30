@@ -870,7 +870,10 @@ describe("Harness inline chat integration & live events", () => {
     assert.match(provSrc, /id="btnBackToHistory"/);
     assert.match(provSrc, /id="teamTopControls"/);
     assert.match(provSrc, /id="btnTeamStop"/);
-    assert.match(provSrc, /id="btnTeamSkills"/);
+    assert.doesNotMatch(provSrc, /id="btnTeamSkills"/);
+    assert.match(provSrc, /id="btnAutoBootstrapSkills"/);
+    assert.match(provSrc, /id="skillsNoticeBanner"/);
+    assert.match(mainSrc, /function showSkillsNotice\(/);
     assert.doesNotMatch(provSrc, /id="btnTeamRefresh"/);
     assert.match(provSrc, /id="btnMenuTeamRefresh"/);
 
@@ -887,13 +890,24 @@ describe("Harness inline chat integration & live events", () => {
     assert.match(hpSrc, /toLocalDateKey\(r\.updatedAt\)/);
     assert.match(svcSrc, /listRecentRuns\(50\)/);
 
-    // Fullview panels (Settings / Manual) must hide chat-history-view and banners
+    // Fullview panels (Settings / Manual) must hide chat-history-view, Team AI #timeline, and banners
     const cssSrc = fs.readFileSync(path.resolve("webview/styles.css"), "utf8");
     assert.match(cssSrc, /\.app-shell\.is-fullview\s*>\s*\.chat-history-view/);
+    assert.match(cssSrc, /\.app-shell\.is-fullview\s*>\s*#timeline/);
+    assert.match(cssSrc, /\.app-shell\.is-team-tab:not\(\.is-fullview\)\s+#timeline/);
+    assert.doesNotMatch(cssSrc, /\.app-shell\.is-team-tab\s+#timeline\s*\{/);
 
     // Clicking outside node boxes/inspector in Team AI timeline closes the inspector
     assert.match(hpSrc, /deps\.timeline\.addEventListener\("click"/);
     assert.match(hpSrc, /\[data-h-node\], \.h-inspector/);
     assert.match(hpSrc, /selectedNodeId = null;\s*render\(\);/);
+
+    // Fixed-height tabbed inspector (zero layout jump on tab switch; amber/red error tabs)
+    assert.match(hpSrc, /h-insp-tabbar/);
+    assert.match(hpSrc, /data-h-insp-tab/);
+    assert.match(hpSrc, /data-h-insp-collapse/);
+    assert.match(hpSrc, /data-h-close-insp/);
+    assert.match(cssSrc, /\.h-insp-tabbar\s+\.h-artifacts\s*\{[^}]*min-width:\s*0;/);
+    assert.match(hpSrc, /node\.id\s*===\s*"triage"/);
   });
 });

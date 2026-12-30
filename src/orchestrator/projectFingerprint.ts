@@ -169,3 +169,99 @@ export function fingerprintProject(workspaceRoot: string): ProjectFingerprint {
     capturedAt: new Date().toISOString(),
   };
 }
+
+/**
+ * Compact 0-token overview of project size, layout, and stack so the AI Triage Agent
+ * can judge request complexity relative to THIS specific codebase (not prompt length).
+ */
+export function summarizeProjectContext(workspaceRoot: string): string {
+  const fp = fingerprintProject(workspaceRoot);
+  const skipDirs = new Set([
+    "node_modules",
+    ".git",
+    "dist",
+    "build",
+    ".next",
+    ".agy-run",
+    "bin",
+    "obj",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "target",
+  ]);
+  const codeExtRe = /\.(ts|tsx|js|jsx|mjs|cjs|cs|xaml|py|go|rs|java|kt|vue|svelte|css|scss|html|sql|prisma)$/i;
+  const maxScannedFiles = 4000;
+  let codeFileCount = 0;
+  let totalFiles = 0;
+  let hitCap = false;
+  const extCounts = new Map<string, number>();
+  const topEntries: string[] = [];
+  const subAppMarkers: string[] = [];
+
+  try {
+    for (const entry of fs.readdirSync(workspaceRoot, { withFileTypes: true })) {
+      if (entry.name.startsWith(".") && entry.name !== ".github" && entry.name !== ".agents") continue;
+      if (skipDirs.has(entry.name)) continue;
+      topEntries.push(entry.isDirectory() ? `${entry.name}/` : entry.name);
+      if (entry.isDirectory()) {
+        const subPkg = path.join(workspaceRoot, entry.name, "package.json");
+        if (fs.existsSync(subPkg)) subAppMarkers.push(`${entry.name}/`);
+      }
+    }
+  } catch {
+    // Ignore unreadable root
+  }
+
+  const walk = (dir: string, depth: number) => {
+    if (hitCap || depth > 4) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (totalFiles >= maxScannedFiles) {
+        hitCap = true;
+        return;
+      }
+      if (skipDirs.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        totalFiles++;
+        if (codeExtRe.test(entry.name)) {
+          codeFileCount++;
+          const ext = path.extname(entry.name).toLowerCase();
+          extCounts.set(ext, (extCounts.get(ext) || 0) + 1);
+        }
+      }
+    }
+  };
+  walk(workspaceRoot, 0);
+
+  const topExts = Array.from(extCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([ext, cnt]) => `${ext}(${cnt})`)
+    .join(", ");
+  const scriptNames = Object.keys(fp.scripts).slice(0, 12).join(", ");
+  const scaleLabel =
+    codeFileCount >= 250 || hitCap
+      ? "large"
+      : codeFileCount >= 40
+      ? "medium"
+      : "small";
+
+  const lines = [
+    `Project scale: ${scaleLabel} (~${codeFileCount}${hitCap ? "+" : ""} code files, ${totalFiles}${hitCap ? "+" : ""} scanned files)`,
+    `Stacks: ${fp.detectedStacks.join(", ")} | Git: ${fp.hasGit ? "yes" : "no"}`,
+    topEntries.length > 0 ? `Top-level: ${topEntries.slice(0, 20).join(", ")}` : "",
+    subAppMarkers.length > 0 ? `Sub-packages/apps: ${subAppMarkers.slice(0, 10).join(", ")}` : "",
+    topExts ? `Dominant extensions: ${topExts}` : "",
+    scriptNames ? `Scripts: ${scriptNames}` : "",
+  ].filter(Boolean);
+  return lines.join("\n");
+}

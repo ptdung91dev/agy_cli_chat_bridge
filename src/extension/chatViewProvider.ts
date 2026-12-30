@@ -3385,17 +3385,28 @@ export class GeminiChatViewProvider
         <button type="button" class="icon-btn" id="btnNewChat" data-i18n-title="btnNewChatTitle" title="${t(locale, "btnNewChatTitle")}">＋</button>
         <button type="button" class="icon-btn topbar-team-btn is-play hidden" id="btnTeamResume" data-i18n-title="harnessResumeBtn" title="${t(locale, "harnessResumeBtn")}"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg></button>
         <button type="button" class="icon-btn topbar-team-btn is-stop hidden" id="btnTeamStop" data-i18n-title="harnessStopAllTitle" title="${t(locale, "harnessStopAllTitle")}"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg></button>
-        <button type="button" class="icon-btn topbar-team-btn hidden" id="btnTeamSkills" data-i18n-title="harnessBootstrapSkillsTitle" title="${t(locale, "harnessBootstrapSkillsTitle")}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"></polygon></svg></button>
-        <span class="topbar-sep" aria-hidden="true"></span>
+        <span class="topbar-sep" id="topbarSep" aria-hidden="true"></span>
         <button type="button" class="icon-btn" id="btnSettings" data-i18n-title="btnSettingsTitle" title="${t(locale, "btnSettingsTitle")}">⚙</button>
         <button type="button" class="icon-btn" id="btnManual" data-i18n-title="btnManualTitle" title="${t(locale, "btnManualTitle")}">？</button>
         <div class="restart-menu-wrap">
           <button type="button" class="icon-btn" id="btnRestart" data-i18n-title="btnRestartTitle" title="${t(locale, "btnRestartTitle")}" aria-haspopup="menu" aria-expanded="false">↻</button>
           <div class="restart-menu hidden" id="restartMenu" role="menu">
-            <button type="button" class="menu-item hidden" id="btnMenuTeamRefresh" role="menuitem" data-i18n="teamRefreshRunsItem" data-i18n-title="harnessRefreshTitle" title="${t(locale, "harnessRefreshTitle")}">${t(locale, "teamRefreshRunsItem")}</button>
-            <button type="button" class="menu-item" id="btnRestartCli" role="menuitem" data-i18n="restartCliItem">${t(locale, "restartCliItem")}</button>
-            <button type="button" class="menu-item" id="btnRestartExtension" role="menuitem" data-i18n="restartExtItem">${t(locale, "restartExtItem")}</button>
-            <button type="button" class="menu-item" id="btnReloadWindow" role="menuitem" data-i18n="reloadWindowItem" data-i18n-title="reloadWindowTitle" title="${t(locale, "reloadWindowTitle")}">${t(locale, "reloadWindowItem")}</button>
+            <button type="button" class="menu-item hidden" id="btnMenuTeamRefresh" role="menuitem" data-i18n-title="harnessRefreshTitle" title="${t(locale, "harnessRefreshTitle")}">
+              <span class="menu-item-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M2 3h12v1H2V3zm0 4h8v1H2V7zm0 4h10v1H2v-1zm11.2-.2l1.3 1.3-1.3 1.3-.7-.7.2-.2H11v-1h1.7l-.2-.2.7-.5z"/></svg></span>
+              <span data-i18n="teamRefreshRunsItem">${t(locale, "teamRefreshRunsItem")}</span>
+            </button>
+            <button type="button" class="menu-item" id="btnRestartCli" role="menuitem">
+              <span class="menu-item-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M2 2.5l.5-.5h11l.5.5v11l-.5.5h-11l-.5-.5v-11zM3 3v10h10V3H3zm1.35 2.15l.7-.7L7.6 7l-2.55 2.55-.7-.7L6.2 7 4.35 5.15zM7.5 9h4v1h-4V9z"/></svg></span>
+              <span data-i18n="restartCliItem">${t(locale, "restartCliItem")}</span>
+            </button>
+            <button type="button" class="menu-item" id="btnRestartExtension" role="menuitem">
+              <span class="menu-item-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M2 7h5V2H2v5zm1-4h3v3H3V3zm-1 11h5V9H2v5zm1-4h3v3H3v-3zm6 4h5V9H9v5zm1-4h3v3h-3v-3zm.5-9L9 2.5V6l1.5 1.5H14L15.5 6V2.5L14 1h-3.5zM10 2h4v4h-4V2z"/></svg></span>
+              <span data-i18n="restartExtItem">${t(locale, "restartExtItem")}</span>
+            </button>
+            <button type="button" class="menu-item" id="btnReloadWindow" role="menuitem" data-i18n-title="reloadWindowTitle" title="${t(locale, "reloadWindowTitle")}">
+              <span class="menu-item-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M1.5 2l-.5.5v11l.5.5h13l.5-.5v-11l-.5-.5h-13zM2 13V5h12v8H2zm12-9H2V3h12v1z"/></svg></span>
+              <span data-i18n="reloadWindowItem">${t(locale, "reloadWindowItem")}</span>
+            </button>
           </div>
         </div>
       </div>
@@ -3562,10 +3573,12 @@ export class GeminiChatViewProvider
         </div>
 
         <div class="skills-error-banner hidden" id="skillsGlobalError"></div>
+        <div class="skills-notice-banner hidden" id="skillsNoticeBanner" role="status" aria-live="polite"></div>
 
         <div id="skillsListView" class="skills-list-view">
           <div class="skills-toolbar">
             <input type="text" id="skillsSearchInput" class="settings-input skills-search" data-i18n-placeholder="skillsSearchPlaceholder" placeholder="${t(locale, "skillsSearchPlaceholder")}" />
+            <button type="button" class="mini-btn" id="btnAutoBootstrapSkills" data-i18n-title="harnessBootstrapSkillsTitle" title="${t(locale, "harnessBootstrapSkillsTitle")}">AUTO</button>
             <button type="button" class="mini-btn" id="btnRefreshSkills" data-i18n-title="skillsRefreshTitle" title="${t(locale, "skillsRefreshTitle")}">↻</button>
             <button type="button" class="mini-btn settings-primary-btn" id="btnAddSkill" data-i18n="skillsAddBtn" data-i18n-title="skillsAddTitle" title="${t(locale, "skillsAddTitle")}">${t(locale, "skillsAddBtn")}</button>
           </div>

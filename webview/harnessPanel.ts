@@ -43,8 +43,16 @@ const TERMINAL_OR_PAUSED_STAGES = new Set<RunStage>([
 const LEAD_NODE_ID = "__lead__";
 
 const SVG = {
-  personLead: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="4.6" r="2.3"></circle><path d="M3.2 13.5c.3-2.6 2.1-4.1 4.8-4.1s4.5 1.5 4.8 4.1"></path><path d="M8 9.4l-.8 1.6.8 1.4.8-1.4-.8-1.6z" fill="currentColor" stroke="none"></path></svg>`,
-  personWorker: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="4.8" r="2.3"></circle><path d="M3.4 13.5c.3-2.5 2-4 4.6-4s4.3 1.5 4.6 4"></path></svg>`,
+  personLead: `<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="4.6" r="2.3"></circle><path d="M3.2 13.5c.3-2.6 2.1-4.1 4.8-4.1s4.5 1.5 4.8 4.1"></path><path d="M8 9.4l-.8 1.6.8 1.4.8-1.4-.8-1.6z" fill="currentColor" stroke="none"></path></svg>`,
+  personWorker: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4.5L2.5 8l3 3.5M10.5 4.5l3 3.5-3 3.5M9 3.5l-2 9"></path></svg>`,
+  roleTriage: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"></circle><path d="M10.4 5.6L9.1 9.1 5.6 10.4 6.9 6.9 10.4 5.6z" fill="currentColor" fill-opacity="0.25"></path></svg>`,
+  roleSpec: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2.5h6l3 3v8a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"></path><path d="M9.5 2.5v3h3M5.5 8h5M5.5 10.5h3.5"></path></svg>`,
+  roleSpecReview: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.2 3.2M5.5 7h3M7 5.5v3"></path></svg>`,
+  rolePlanner: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="4" height="3" rx="0.6"></rect><rect x="10" y="2.5" width="4" height="3" rx="0.6"></rect><rect x="10" y="10.5" width="4" height="3" rx="0.6"></rect><path d="M6 4h4M8 4v8h2"></path></svg>`,
+  roleFix: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.2 3.1a3 3 0 0 0-3.5 4.2L3 11l2 2 3.7-3.7a3 3 0 0 0 4.2-3.5l-1.9 1.9-1.8-.9-.9-1.8 1.9-1.9z"></path></svg>`,
+  roleTester: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5h4M7 2.5v3.5l-3.4 5.8a1.2 1.2 0 0 0 1 1.7h6.8a1.2 1.2 0 0 0 1-1.7L9 6V2.5"></path><path d="M5.2 10h5.6"></path></svg>`,
+  roleReviewer: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 8S4.2 3.8 8 3.8 14.2 8 14.2 8 11.8 12.2 8 12.2 1.8 8 1.8 8z"></path><circle cx="8" cy="8" r="2"></circle></svg>`,
+  roleAcceptor: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8l5 2v4.1c0 3.2-2.2 5.4-5 6.3-2.8-.9-5-3.1-5-6.3V3.8l5-2z"></path><path d="M5.8 8.1l1.5 1.5 3-3.1"></path></svg>`,
   graph: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="5.5" y="1.8" width="5" height="3.2" rx="0.8"></rect><rect x="1.5" y="11" width="5" height="3.2" rx="0.8"></rect><rect x="9.5" y="11" width="5" height="3.2" rx="0.8"></rect><path d="M8 5v3M4 11V8h8v3"></path></svg>`,
   term: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6.5 8L3 11.5M8 11.5h5"></path></svg>`,
   play: `<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 3.2L12.5 8L4.5 12.8V3.2Z"></path></svg>`,
@@ -435,6 +443,9 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
   let consoleFilter = "ALL";
   let promptOpen = false;
   let selectedNodeId: string | null = LEAD_NODE_ID;
+  let inspTab: "io" | "errors" | "tools" = "io";
+  let inspUserPickedTab = false;
+  let inspBodyCollapsed = false;
   let elapsedTimerId: number | null = null;
   let resizeObs: ResizeObserver | null = null;
   let lastRunIdRendered: string | null = null;
@@ -783,6 +794,17 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
 
     // Track horizontal fan-out/fan-in offsets per target node so multiple edges never overlap
     const dirTargetOffsets = new Map<string, number>();
+    const flowColEl = stage.querySelector<HTMLElement>(".h-flow-col");
+    const flowColRect = flowColEl?.getBoundingClientRect();
+    const flowColLeft = flowColRect ? flowColRect.left - stRect.left : null;
+    const leadNodeRect = rectOf(LEAD_NODE_ID);
+    const hasSideBySideLead = Boolean(
+      leadNodeRect && flowColLeft !== null && flowColLeft > leadNodeRect.r + 12
+    );
+    const spineGutterX =
+      hasSideBySideLead && leadNodeRect && flowColLeft !== null
+        ? (leadNodeRect.r + flowColLeft) / 2
+        : null;
 
     lastRenderedEdges.forEach((e) => {
       const a = rectOf(e.from);
@@ -798,7 +820,83 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       let labelCandidates: Array<{ x: number; y: number }> | undefined;
       let labelDedupKey: string | null = null;
 
-      if (e.lane === "left") {
+      if (hasSideBySideLead && spineGutterX !== null && (e.from === LEAD_NODE_ID || e.to === LEAD_NODE_ID)) {
+        const isFromLead = e.from === LEAD_NODE_ID;
+        const workerRect = isFromLead ? b : a;
+        const workerId = isFromLead ? e.to : e.from;
+        const workerEl = stage.querySelector<HTMLElement>(`[data-h-node="${safeCssEscape(workerId)}"]`);
+        const rowEl = workerEl?.closest(".h-tier-row");
+        let isLeftmostInRow = true;
+        if (rowEl && workerEl) {
+          for (const sib of Array.from(rowEl.querySelectorAll<HTMLElement>("[data-h-node]"))) {
+            if (sib === workerEl) continue;
+            const sibRect = sib.getBoundingClientRect();
+            const sameVisualRow = Math.abs(sibRect.top - (workerRect.t + stRect.top)) < 16;
+            if (sameVisualRow && sibRect.left < workerRect.l + stRect.left - 4) {
+              isLeftmostInRow = false;
+              break;
+            }
+          }
+        }
+        const { labelTop } = getTierRowBounds(workerId);
+        const slotKey = `${workerId}:${isFromLead ? "in" : "out"}`;
+        const idx = (isFromLead ? laneOffsetLeft : laneOffsetRight).size;
+        (isFromLead ? laneOffsetLeft : laneOffsetRight).set(slotKey, idx);
+        const xBus = isFromLead
+          ? Math.max((leadNodeRect?.r ?? 0) + 6, spineGutterX - 4 - (idx % 2) * 3)
+          : Math.min((flowColLeft ?? W) - 6, spineGutterX + 4 + (idx % 2) * 3);
+        const leadY = a.cy + (isFromLead ? -8 : 8) + ((idx % 3) - 1) * 4;
+        const padW = e.label ? Math.max(36, e.label.length * 6.2 + 12) : 40;
+
+        if (isFromLead) {
+          if (isLeftmostInRow) {
+            const targetY = workerRect.cy - 6;
+            d = `M ${a.r} ${leadY} L ${xBus} ${leadY} L ${xBus} ${targetY} L ${workerRect.l - 2} ${targetY}`;
+            lx = workerRect.l - padW / 2 - 4;
+            ly = targetY - 9;
+            labelCandidates = [
+              { x: xBus, y: targetY - 11 },
+              { x: xBus, y: leadY - 11 },
+            ];
+          } else {
+            const turnY = Math.max(12, (labelTop ?? workerRect.t) - 16);
+            const slotIdx = dirTargetOffsets.get(workerId) ?? 0;
+            dirTargetOffsets.set(workerId, slotIdx + 1);
+            const targetX = workerRect.cx - 12 + slotIdx * 5;
+            d = `M ${a.r} ${leadY} L ${xBus} ${leadY} L ${xBus} ${turnY} L ${targetX} ${turnY} L ${targetX} ${workerRect.t - 2}`;
+            lx = (xBus + targetX) / 2;
+            ly = turnY - 9;
+            labelDedupKey = `dir:side:${Math.round(turnY / 16)}:${e.label || ""}`;
+            labelCandidates = [
+              { x: targetX, y: turnY - 10 },
+              { x: xBus, y: turnY - 10 },
+            ];
+          }
+        } else {
+          if (isLeftmostInRow) {
+            const exitY = workerRect.cy + 6;
+            const bLeadY = b.cy + 8 + ((idx % 3) - 1) * 4;
+            d = `M ${workerRect.l} ${exitY} L ${xBus} ${exitY} L ${xBus} ${bLeadY} L ${b.r + 2} ${bLeadY}`;
+            lx = xBus;
+            ly = exitY - 10;
+            labelCandidates = [
+              { x: xBus, y: exitY - 11 },
+              { x: xBus, y: exitY + 11 },
+            ];
+          } else {
+            const turnY = Math.max(12, (labelTop ?? workerRect.t) - 10);
+            const bLeadY = b.cy + 8 + ((idx % 3) - 1) * 4;
+            d = `M ${workerRect.cx + 12} ${workerRect.t} L ${workerRect.cx + 12} ${turnY} L ${xBus} ${turnY} L ${xBus} ${bLeadY} L ${b.r + 2} ${bLeadY}`;
+            lx = (xBus + workerRect.cx) / 2;
+            ly = turnY - 9;
+            labelDedupKey = `res:side:${Math.round(turnY / 16)}:${e.label || ""}`;
+            labelCandidates = [
+              { x: workerRect.cx, y: turnY - 10 },
+              { x: xBus, y: turnY - 10 },
+            ];
+          }
+        }
+      } else if (e.lane === "left") {
         const idx = laneOffsetLeft.size;
         laneOffsetLeft.set(`${e.from}->${e.to}`, idx);
         const xBus = Math.max(5, 7 + (idx % 2) * 3);
@@ -920,6 +1018,22 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     if (!stage || typeof ResizeObserver === "undefined") return;
     resizeObs = new ResizeObserver(() => drawEdges());
     resizeObs.observe(stage);
+    const scroller = cardEl?.querySelector<HTMLElement>(".h-diagram-scroll");
+    if (scroller && !scroller.dataset.hScrollBound) {
+      scroller.dataset.hScrollBound = "1";
+      let rafId: number | null = null;
+      scroller.addEventListener(
+        "scroll",
+        () => {
+          if (rafId !== null) return;
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            drawEdges();
+          });
+        },
+        { passive: true }
+      );
+    }
   }
 
   function buildPipelineStripHtml(run: RunState, locale: UiLocale): string {
@@ -977,19 +1091,15 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const tagText = locale === "vi" ? "ĐIỀU PHỐI" : locale === "ja" ? "統括" : "LEAD";
 
     return `
-      <button type="button" class="h-node-box is-master st-${st}${isSel ? " is-selected" : ""}" data-h-node="${LEAD_NODE_ID}" aria-expanded="${isSel ? "true" : "false"}">
-        <span class="h-person-ico">${SVG.personLead}</span>
-        <span class="h-node-body">
-          <span class="h-node-top">
-            <span class="h-node-name">${escapeHtml(t(locale, "harnessCoordLabel"))}</span>
-            <span class="h-node-tag">${escapeHtml(tagText)}</span>
-            <span class="h-node-st st-${st}">${stIco}</span>
-          </span>
-          <span class="h-node-bot">
-            <span class="h-node-cmd" title="${escapeHtml(getCoordinatorStatusLine(run, locale))}">${escapeHtml(getCoordinatorStatusLine(run, locale))}</span>
-            <span class="h-node-dur"${running ? " data-h-elapsed" : ""}>${escapeHtml(durText)}</span>
-          </span>
+      <button type="button" class="h-node-box is-master is-square st-${st}${isSel ? " is-selected" : ""}" data-h-node="${LEAD_NODE_ID}" aria-expanded="${isSel ? "true" : "false"}">
+        <span class="h-node-st st-${st} h-lead-corner-st">${stIco}</span>
+        <span class="h-person-ico h-lead-ico">${SVG.personLead}</span>
+        <span class="h-lead-title-wrap">
+          <span class="h-node-name">${escapeHtml(t(locale, "harnessCoordLabel"))}</span>
+          <span class="h-node-tag">${escapeHtml(tagText)}</span>
         </span>
+        <span class="h-node-cmd h-lead-cmd" title="${escapeHtml(getCoordinatorStatusLine(run, locale))}">${escapeHtml(getCoordinatorStatusLine(run, locale))}</span>
+        <span class="h-node-dur h-lead-dur"${running ? " data-h-elapsed" : ""}>${escapeHtml(durText)}</span>
       </button>`;
   }
 
@@ -1011,7 +1121,10 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       : displayStatus === "stopped"
       ? SVG.stop
       : SVG.circle;
-    const roleLabel = t(locale, getRoleLabelKey(node.role));
+    const roleLabel =
+      node.id === "triage"
+        ? node.title || (locale === "vi" ? "Phân loại yêu cầu" : locale === "ja" ? "依頼トリアージ" : "AI Triage")
+        : t(locale, getRoleLabelKey(node.role));
     const dur = formatDuration(node.startedAt, node.finishedAt);
     const cmdText =
       node.currentActivity ||
@@ -1027,10 +1140,30 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         ? `<span class="h-node-err-badge" title="${escapeHtml(errBadgeTitle)}">${errInfo.errorCount}</span>`
         : "";
 
+    const isTriageNode = node.id === "triage";
+    const isFixNode = node.id.startsWith("fix-");
+    const roleMeta = isTriageNode
+      ? { cls: "role-triage", icon: SVG.roleTriage }
+      : isFixNode
+      ? { cls: "role-fix", icon: SVG.roleFix }
+      : node.role === "spec_writer"
+      ? { cls: "role-spec-writer", icon: SVG.roleSpec }
+      : node.role === "spec_reviewer"
+      ? { cls: "role-spec-reviewer", icon: SVG.roleSpecReview }
+      : node.role === "planner"
+      ? { cls: "role-planner", icon: SVG.rolePlanner }
+      : node.role === "tester"
+      ? { cls: "role-tester", icon: SVG.roleTester }
+      : node.role === "code_reviewer"
+      ? { cls: "role-code-reviewer", icon: SVG.roleReviewer }
+      : node.role === "acceptor"
+      ? { cls: "role-acceptor", icon: SVG.roleAcceptor }
+      : { cls: "role-worker", icon: SVG.personWorker };
+
     return `
-      <button type="button" class="h-node-box st-${st}${isSel ? " is-selected" : ""}" data-h-node="${escapeHtml(node.id)}" aria-expanded="${isSel ? "true" : "false"}">
+      <button type="button" class="h-node-box ${roleMeta.cls} st-${st}${isSel ? " is-selected" : ""}" data-h-node="${escapeHtml(node.id)}" aria-expanded="${isSel ? "true" : "false"}">
         ${errBadgeHtml}
-        <span class="h-person-ico">${SVG.personWorker}</span>
+        <span class="h-person-ico">${roleMeta.icon}</span>
         <span class="h-node-body">
           <span class="h-node-top">
             <span class="h-node-name">${escapeHtml(roleLabel)}</span>
@@ -1055,7 +1188,11 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const leadTag = locale === "vi" ? "ĐIỀU PHỐI" : locale === "ja" ? "統括" : "LEAD";
     const title = effectiveLead
       ? `${t(locale, "harnessCoordLabel")} (${leadTag})`
-      : `${t(locale, getRoleLabelKey(selAgent.role))} (${selAgent.id})`;
+      : `${
+          selAgent.id === "triage"
+            ? selAgent.title || (locale === "vi" ? "Phân loại yêu cầu" : locale === "ja" ? "依頼トリアージ" : "AI Triage")
+            : t(locale, getRoleLabelKey(selAgent.role))
+        } (${selAgent.id})`;
     const shortModel = selAgent?.model ? selAgent.model.replace(/^gemini-/, "") : "";
     const taskUnit = locale === "vi" ? "việc" : locale === "ja" ? "タスク" : "tasks";
     const metaParts = effectiveLead
@@ -1093,38 +1230,66 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           locale === "vi" ? "Đã vượt qua" : locale === "ja" ? "解消済" : "Recovered"
         )}</span>`
       : "";
-    const errorsBoxHtml =
-      selErrInfo && selErrInfo.errorDetails.length > 0
-        ? `<div class="h-insp-errors${selErrInfo.isRecovered ? " is-recovered" : ""}">
-            <div class="h-insp-err-head"><span>${escapeHtml(errHeading)}</span>${recoveredTag}</div>
-            <div class="h-insp-err-list">
-              ${selErrInfo.errorDetails.map((line) => `<div class="h-insp-err-item">• ${escapeHtml(line)}</div>`).join("")}
-            </div>
-          </div>`
-        : "";
+    const hasErrors = Boolean(selErrInfo && selErrInfo.errorDetails.length > 0);
+    const toolsCount = effectiveLead ? (run.timeline || []).length : selAgent.tools.length;
+    const isActivelyFailing = Boolean(hasErrors && selErrInfo && !selErrInfo.isRecovered);
+
+    // Choose default tab automatically per node unless user explicitly clicked a tab for this node
+    let activeTab: "io" | "errors" | "tools" = inspUserPickedTab
+      ? inspTab
+      : isActivelyFailing
+      ? "errors"
+      : "io";
+    if (activeTab === "errors" && !hasErrors) activeTab = "io";
+    if (activeTab === "tools" && toolsCount === 0) activeTab = "io";
+
+    const detailLbl = locale === "vi" ? "Chi tiết" : locale === "ja" ? "詳細" : "Details";
+    const errTabLbl =
+      locale === "vi"
+        ? `Lỗi (${selErrInfo?.errorCount ?? 0})`
+        : locale === "ja"
+        ? `エラー (${selErrInfo?.errorCount ?? 0})`
+        : `Errors (${selErrInfo?.errorCount ?? 0})`;
+    const toolsTabLbl =
+      locale === "vi"
+        ? `Tool (${toolsCount})`
+        : locale === "ja"
+        ? `ツール (${toolsCount})`
+        : `Tools (${toolsCount})`;
+    const collapseTitle = inspBodyCollapsed
+      ? locale === "vi"
+        ? "Mở nội dung"
+        : locale === "ja"
+        ? "展開"
+        : "Expand"
+      : locale === "vi"
+      ? "Thu gọn nội dung"
+      : locale === "ja"
+      ? "折りたたむ"
+      : "Collapse";
 
     const logFilterKey = effectiveLead ? "LEAD" : selAgent.id;
     const toolsHtml = effectiveLead
       ? (run.timeline || [])
-          .slice(-4)
+          .slice(-20)
           .reverse()
           .map(
             (ev) =>
-              `<span class="h-insp-tool"><span class="t-${ev.kind === "error" ? "err" : ev.kind === "warn" ? "run" : "ok"}">${ev.kind === "error" ? "✕" : ev.kind === "warn" ? "!" : "✓"}</span> ${escapeHtml(ev.summary)}</span>`
+              `<div class="h-insp-tool"><span class="t-${ev.kind === "error" ? "err" : ev.kind === "warn" ? "run" : "ok"}">${ev.kind === "error" ? "✕" : ev.kind === "warn" ? "!" : "✓"}</span> <span class="h-insp-tool-txt">${escapeHtml(ev.summary)}</span></div>`
           )
           .join("")
       : selAgent.tools.length > 0
       ? selAgent.tools
-          .slice(-5)
+          .slice(-20)
           .reverse()
           .map((tl) => {
             const cls = tl.status === "done" ? "ok" : tl.status === "error" ? "err" : "run";
             const sym = tl.status === "done" ? "✓" : tl.status === "error" ? "✕" : "●";
             const label = `${tl.name}${tl.target ? `: ${tl.target}` : ""}${tl.durationSec !== undefined ? ` (${tl.durationSec}s)` : ""}`;
-            return `<span class="h-insp-tool"><span class="t-${cls}">${sym}</span> ${escapeHtml(label)}</span>`;
+            return `<div class="h-insp-tool"><span class="t-${cls}">${sym}</span> <span class="h-insp-tool-txt">${escapeHtml(label)}</span></div>`;
           })
           .join("")
-      : `<span>${escapeHtml(t(locale, "harnessNoToolsYet"))}</span>`;
+      : `<div class="h-insp-empty">${escapeHtml(t(locale, "harnessNoToolsYet"))}</div>`;
 
     const evidenceHtml =
       (effectiveLead || selAgent?.id === "verify") && run.evidence.length > 0
@@ -1139,46 +1304,62 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       effectiveLead && run.touchedFiles.length > 0
         ? `<span class="h-touched-badge" title="${escapeHtml(run.touchedFiles.join("\n"))}">${escapeHtml(
             locale === "vi"
-              ? `${run.touchedFiles.length} file đã chạm`
+              ? `${run.touchedFiles.length} file`
               : locale === "ja"
-              ? `${run.touchedFiles.length} ファイル変更`
-              : `${run.touchedFiles.length} file(s) touched`
+              ? `${run.touchedFiles.length} 件`
+              : `${run.touchedFiles.length} file(s)`
           )}</span>`
         : "";
 
+    const tabBodyHtml =
+      activeTab === "errors" && hasErrors && selErrInfo
+        ? `<div class="h-insp-errors${selErrInfo.isRecovered ? " is-recovered" : ""}">
+            <div class="h-insp-err-head"><span>${escapeHtml(errHeading)}</span>${recoveredTag}</div>
+            <div class="h-insp-err-list">
+              ${selErrInfo.errorDetails.map((line) => `<div class="h-insp-err-item">• ${escapeHtml(line)}</div>`).join("")}
+            </div>
+          </div>`
+        : activeTab === "tools"
+        ? `<div class="h-insp-tools">${toolsHtml}</div>`
+        : `<div class="h-insp-io">
+            <div class="h-io-cell">
+              <div class="h-io-lbl is-in">${escapeHtml(t(locale, "harnessInspDirective"))}</div>
+              <div class="h-io-val" title="${escapeHtml(directiveText)}">${escapeHtml(directiveText)}</div>
+            </div>
+            <div class="h-io-cell">
+              <div class="h-io-lbl ${isErrResult ? "is-err" : "is-out"}">${escapeHtml(t(locale, "harnessInspResult"))}</div>
+              <div class="h-io-val" title="${escapeHtml(resultText)}">${escapeHtml(resultText)}</div>
+            </div>
+          </div>${evidenceHtml}`;
+
     return `
-      <div class="h-inspector">
+      <div class="h-inspector${inspBodyCollapsed ? " is-collapsed" : ""}">
         <div class="h-insp-head">
           <span class="h-insp-title">${escapeHtml(title)}</span>
           <span class="h-insp-meta" title="${escapeHtml(metaParts.join(" · "))}">${escapeHtml(metaParts.join(" · "))}</span>
           <div class="h-insp-btns">
-            <button type="button" class="h-insp-btn" data-h-open-console="${escapeHtml(logFilterKey)}">${escapeHtml(t(locale, "harnessOpenConsoleBtn"))}</button>
-            ${!effectiveLead && selAgent.id !== "verify" ? `<button type="button" class="h-insp-btn" data-h-open-file="reports/${escapeHtml(selAgent.id.replace(/[^a-zA-Z0-9._-]/g, "_"))}.ndjson" data-h-run-id="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessViewLogBtn"))}</button>` : ""}
+            <button type="button" class="h-insp-btn" data-h-open-console="${escapeHtml(logFilterKey)}" title="${escapeHtml(t(locale, "harnessOpenConsoleBtn"))}">Console</button>
+            ${!effectiveLead && selAgent.id !== "verify" ? `<button type="button" class="h-insp-btn" data-h-open-file="reports/${escapeHtml(selAgent.id.replace(/[^a-zA-Z0-9._-]/g, "_"))}.ndjson" data-h-run-id="${escapeHtml(run.runId)}" title="${escapeHtml(t(locale, "harnessViewLogBtn"))}">${escapeHtml(t(locale, "harnessViewLogBtn"))}</button>` : ""}
             ${!effectiveLead && selAgent.status === "running" && running ? `<button type="button" class="h-insp-btn is-danger" data-h-stop-worker="${escapeHtml(selAgent.id)}" data-h-run-id="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessStopWorkerBtn"))}</button>` : ""}
+            <button type="button" class="h-insp-btn h-insp-icon-btn" data-h-insp-collapse title="${escapeHtml(collapseTitle)}" aria-expanded="${!inspBodyCollapsed}">${inspBodyCollapsed ? "▴" : "▾"}</button>
+            <button type="button" class="h-insp-btn h-insp-close" data-h-close-insp title="${escapeHtml(t(locale, "closeTitle"))}" aria-label="${escapeHtml(t(locale, "closeTitle"))}">×</button>
           </div>
         </div>
-        <div class="h-insp-io">
-          <div class="h-io-cell">
-            <div class="h-io-lbl is-in">${escapeHtml(t(locale, "harnessInspDirective"))}</div>
-            <div class="h-io-val" title="${escapeHtml(directiveText)}">${escapeHtml(directiveText)}</div>
+        <div class="h-insp-tabbar" role="tablist">
+          <div class="h-insp-tabs">
+            <button type="button" role="tab" aria-selected="${activeTab === "io"}" class="h-insp-tab${activeTab === "io" ? " is-active" : ""}" data-h-insp-tab="io">${escapeHtml(detailLbl)}</button>
+            ${hasErrors && selErrInfo ? `<button type="button" role="tab" aria-selected="${activeTab === "errors"}" class="h-insp-tab ${selErrInfo.isRecovered ? "is-err-recovered" : "is-err"}${activeTab === "errors" ? " is-active" : ""}" data-h-insp-tab="errors">${escapeHtml(errTabLbl)}</button>` : ""}
+            ${toolsCount > 0 ? `<button type="button" role="tab" aria-selected="${activeTab === "tools"}" class="h-insp-tab${activeTab === "tools" ? " is-active" : ""}" data-h-insp-tab="tools">${escapeHtml(toolsTabLbl)}</button>` : ""}
           </div>
-          <div class="h-io-cell">
-            <div class="h-io-lbl ${isErrResult ? "is-err" : "is-out"}">${escapeHtml(t(locale, "harnessInspResult"))}</div>
-            <div class="h-io-val" title="${escapeHtml(resultText)}">${escapeHtml(resultText)}</div>
-          </div>
-        </div>
-        ${errorsBoxHtml}
-        ${evidenceHtml}
-        <div class="h-insp-tools">${toolsHtml}</div>
-        <div class="h-insp-foot">
           <div class="h-artifacts">
             ${run.specHash ? `<button type="button" class="h-chip-link" data-h-open-file="spec.json" data-h-run-id="${escapeHtml(run.runId)}">spec</button>` : ""}
             ${run.tasks.length > 0 ? `<button type="button" class="h-chip-link" data-h-open-file="plan.json" data-h-run-id="${escapeHtml(run.runId)}">plan</button>` : ""}
             ${run.specHash ? `<button type="button" class="h-chip-link" data-h-open-file="briefing.md" data-h-run-id="${escapeHtml(run.runId)}">briefing</button>` : ""}
             <button type="button" class="h-chip-link" data-h-open-file="ledger.md" data-h-run-id="${escapeHtml(run.runId)}">ledger</button>
+            ${touchedBadgeHtml}
           </div>
-          ${touchedBadgeHtml}
         </div>
+        ${inspBodyCollapsed ? "" : `<div class="h-insp-body">${tabBodyHtml}</div>`}
       </div>`;
   }
 
@@ -1589,15 +1770,17 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           <div class="h-diagram-scroll">
             <div class="h-graph-stage" id="hGraphStage">
               <svg class="h-graph-svg" id="hGraphSvg"></svg>
-              <div class="h-graph-grid">
-                <div class="h-tier-row is-center">${buildLeadNodeHtml(run, locale, running)}</div>
-                ${tiers
-                  .map((row) => {
-                    const cls = row.length === 1 ? "is-center" : row.length === 2 ? "is-two" : "is-multi";
-                    const waveLbl = row[0]?.waveLabel;
-                    return `<div class="h-tier-group">${waveLbl ? `<div class="h-tier-label">${escapeHtml(waveLbl)}</div>` : ""}<div class="h-tier-row ${cls}">${row.map((n) => buildAgentNodeHtml(run, n, locale)).join("")}</div></div>`;
-                  })
-                  .join("")}
+              <div class="h-graph-grid is-split">
+                <div class="h-lead-col">${buildLeadNodeHtml(run, locale, running)}</div>
+                <div class="h-flow-col">
+                  ${tiers
+                    .map((row) => {
+                      const cls = row.length === 1 ? "is-center" : row.length === 2 ? "is-two" : "is-multi";
+                      const waveLbl = row[0]?.waveLabel;
+                      return `<div class="h-tier-group">${waveLbl ? `<div class="h-tier-label">${escapeHtml(waveLbl)}</div>` : ""}<div class="h-tier-row ${cls}">${row.map((n) => buildAgentNodeHtml(run, n, locale)).join("")}</div></div>`;
+                    })
+                    .join("")}
+                </div>
               </div>
             </div>
           </div>
@@ -1614,8 +1797,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const wasConsoleAtBottom = prevConsoleEl
       ? prevConsoleEl.scrollHeight - prevConsoleEl.scrollTop - prevConsoleEl.clientHeight < 32
       : true;
-    const prevInspToolsEl = host.querySelector<HTMLElement>(".h-insp-tools");
-    const prevInspToolsScrollTop = prevInspToolsEl ? prevInspToolsEl.scrollTop : 0;
+    const prevInspBodyEl = host.querySelector<HTMLElement>(".h-insp-body");
+    const prevInspBodyScrollTop = prevInspBodyEl ? prevInspBodyEl.scrollTop : 0;
     const prevTimelineScrollTop = deps.timeline.scrollTop;
 
     host.innerHTML = `
@@ -1633,9 +1816,12 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           ? nextConsoleEl.scrollHeight
           : prevConsoleScrollTop;
       }
-      const nextInspToolsEl = host.querySelector<HTMLElement>(".h-insp-tools");
-      if (nextInspToolsEl) nextInspToolsEl.scrollTop = prevInspToolsScrollTop;
+      const nextInspBodyEl = host.querySelector<HTMLElement>(".h-insp-body");
+      if (nextInspBodyEl) nextInspBodyEl.scrollTop = prevInspBodyScrollTop;
       deps.timeline.scrollTop = prevTimelineScrollTop;
+    } else {
+      inspUserPickedTab = false;
+      inspBodyCollapsed = false;
     }
 
     host.querySelector<HTMLButtonElement>("[data-h-toggle-prompt]")?.addEventListener("click", () => {
@@ -1646,8 +1832,31 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       b.addEventListener("click", () => {
         const id = b.dataset.hNode;
         if (!id) return;
+        if (selectedNodeId !== id) {
+          inspUserPickedTab = false;
+          inspBodyCollapsed = false;
+        }
         selectedNodeId = selectedNodeId === id ? null : id;
         render();
+      })
+    );
+    host.querySelector<HTMLButtonElement>("[data-h-close-insp]")?.addEventListener("click", () => {
+      selectedNodeId = null;
+      render();
+    });
+    host.querySelector<HTMLButtonElement>("[data-h-insp-collapse]")?.addEventListener("click", () => {
+      inspBodyCollapsed = !inspBodyCollapsed;
+      render();
+    });
+    host.querySelectorAll<HTMLButtonElement>("[data-h-insp-tab]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const tab = b.dataset.hInspTab;
+        if (tab === "io" || tab === "errors" || tab === "tools") {
+          inspTab = tab;
+          inspUserPickedTab = true;
+          inspBodyCollapsed = false;
+          render();
+        }
       })
     );
     host.querySelectorAll<HTMLButtonElement>("[data-h-open-console]").forEach((b) =>

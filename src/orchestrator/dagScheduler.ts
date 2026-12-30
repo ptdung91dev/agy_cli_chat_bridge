@@ -9,6 +9,7 @@ import {
   readJsonSafe,
   writeJsonAtomic,
 } from "./hookManager.js";
+import { summarizeProjectContext } from "./projectFingerprint.js";
 import { GlobalBuildMutex, LeaseManager } from "./leaseManager.js";
 import {
   auditUnleasedPaths,
@@ -24,8 +25,10 @@ import {
   classifyFlowTier,
   computeSpecHash,
   filterFindingsWithEvidence,
+  normalizeTriageDecision,
   pathsMayOverlap,
   resolveEffectiveComplexity,
+  shouldAutoEscalateFromActualDiff,
   validateAndScheduleDag,
   validateSpec,
 } from "./specValidator.js";
@@ -50,8 +53,40 @@ import type {
   RunState,
   TaskDag,
   TaskRuntimeState,
+  TriageDecision,
 } from "./types.js";
 import { WORKER_REPORT_JSON_SCHEMA, WorkerRunner } from "./workerRunner.js";
+
+const TRIAGE_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    category: {
+      type: "string",
+      enum: [
+        "qa_or_audit",
+        "prototype_demo",
+        "docs_or_config",
+        "micro_fix",
+        "single_feature",
+        "bug_investigation",
+        "multi_change",
+        "complex_system",
+        "unknown",
+      ],
+    },
+    strategy: {
+      type: "string",
+      enum: ["direct_execute", "light_flow", "standard_flow", "full_rigor"],
+    },
+    shouldModifySourceCode: { type: "boolean" },
+    impactedAreas: { type: "array", items: { type: "string" } },
+    riskSignals: { type: "array", items: { type: "string" } },
+    reason: { type: "string" },
+    verificationHint: { type: "string" },
+    suggestedCheckCmd: { type: "string" },
+  },
+  required: ["category", "strategy", "shouldModifySourceCode", "reason"],
+};
 
 const SPEC_JSON_SCHEMA: Record<string, unknown> = {
   type: "object",
@@ -1983,6 +2018,15 @@ export class DagScheduler {
         for (let attempt = 0; attempt <= maxAuto; attempt++) {
           let stoppedMidway = false;
 
+          // G0: AI Triage (classifies request category & strategy using real project context;
+          // falls back safely to category="unknown", strategy="standard_flow" on any error)
+          if (!stoppedMidway && !state.triage && !state.specHash && state.tasks.length === 0) {
+            if (!this.checkCircuitBreakers(state)) return state;
+            const ok = await this.runTriageStage(state, reviewerModel);
+            if (!ok) stoppedMidway = true;
+          }
+          if (!stoppedMidway && !this.checkCircuitBreakers(state)) return state;
+
           // G1: Grounded Research & Executable Spec (Step 0)
           if (!stoppedMidway && (!state.specHash || !state.spec)) {
             if (!this.checkCircuitBreakers(state)) return state;
@@ -2017,6 +2061,29 @@ export class DagScheduler {
             if (!execOk) stoppedMidway = true;
           }
           if (!stoppedMidway && !this.checkCircuitBreakers(state)) return state;
+
+          // Real-diff 0-token safety net: if a fast-path run actually touched sensitive files,
+          // >= 4 files, or source files during a read-only audit, auto-escalate to standard_flow.
+          if (!stoppedMidway && state.triage) {
+            const esc = shouldAutoEscalateFromActualDiff(state.triage, state.touchedFiles);
+            if (esc.escalate) {
+              state.triage.autoEscalated = true;
+              state.triage.autoEscalateReason = esc.reason;
+              state.triage.strategy = "standard_flow";
+              state.triage.tier = "medium";
+              state.flowTier = "medium";
+              state.maxReviewRounds = Math.max(state.maxReviewRounds, 2);
+              const escMsg = this.escCopy(
+                `Auto-escalated to standard_flow: ${esc.reason}`,
+                `Tự động nâng lên quy trình chuẩn: ${esc.reason}`,
+                `標準フローへ自動昇格しました: ${esc.reason}`
+              );
+              this.recordMilestone(state, "warn", escMsg);
+              this.recordActivity(state, "coordinator", "info", escMsg, "done", true);
+              this.appendLedger(state.runId, `Triage auto-escalated from actual diff: ${esc.reason}`);
+              this.saveState(state);
+            }
+          }
 
           // G6: Integration Verification Barrier
           if (!stoppedMidway) {
@@ -2132,6 +2199,17 @@ export class DagScheduler {
       lines.push(attachmentsBlock);
       lines.push("");
     }
+    if (state.triage) {
+      lines.push("## Request Triage");
+      lines.push(
+        `Category: ${state.triage.category} | Strategy: ${state.triage.strategy} | Source: ${state.triage.source}${state.triage.autoEscalated ? ` (auto-escalated: ${state.triage.autoEscalateReason})` : ""}`
+      );
+      lines.push(`Reason: ${state.triage.reason}`);
+      if (state.triage.riskSignals.length > 0) {
+        lines.push(`Risks: ${state.triage.riskSignals.join(", ")}`);
+      }
+      lines.push("");
+    }
     if (state.spec) {
       lines.push("## Locked Spec Summary");
       lines.push(state.spec.interpretation);
@@ -2212,14 +2290,275 @@ export class DagScheduler {
     }
   }
 
+  private async runTriageStage(state: RunState, leadModel: string): Promise<boolean> {
+    if (this.isStopped(state.runId)) return false;
+    const projectCtx = summarizeProjectContext(this.options.workspaceRoot);
+    const attachmentsBlock = formatRunAttachmentsBlock(state.attachments);
+    const triageId = "triage";
+
+    this.upsertAgent(state, {
+      id: triageId,
+      role: "spec_reviewer",
+      title: this.escCopy("AI Triage", "Phân loại yêu cầu", "依頼トリアージ"),
+      waveIndex: -1,
+      waveLabel: this.escCopy("Triage", "Phân loại", "トリアージ"),
+      model: leadModel,
+      dependsOn: [],
+      ownedPaths: ["read-only"],
+      directiveSummary: state.originalRequest.slice(0, 180),
+      status: "running",
+    });
+    this.recordActivity(state, triageId, "info", "Classifying request against real project structure...", "active", true);
+    this.saveState(state);
+
+    const prompt = [
+      `You are the Tech Lead performing a FAST read-only triage for run '${state.runId}'.`,
+      `Do NOT modify any files. Classify the request type & optimal execution strategy relative to THIS SPECIFIC project (NOT prompt length or keywords).`,
+      `If you need to inspect 1-3 relevant files briefly to gauge real blast radius, do so quickly and then output the exact JSON.`,
+      `\n## Project Context (0-token scan)`,
+      projectCtx,
+      `\n## Original Request (verbatim)`,
+      state.originalRequest,
+      attachmentsBlock ? `\n${attachmentsBlock}` : "",
+      `\n## Categories (pick 'unknown' if ambiguous or does not clearly fit any category):`,
+      `- qa_or_audit: Q&A, codebase audit, review, research report (shouldModifySourceCode=false unless explicitly asked to edit source)`,
+      `- prototype_demo: Standalone HTML demo/mockup/sandbox prototype`,
+      `- docs_or_config: README/docs/comments or small routine config edit`,
+      `- micro_fix: Isolated tiny bugfix or single UI tweak with very low blast radius in THIS project`,
+      `- single_feature: One clear standalone feature confined to a small area`,
+      `- bug_investigation: Tricky, uncertain, or cross-module bug requiring deeper investigation`,
+      `- multi_change: Multiple coordinated changes (e.g. BE + FE or several modules)`,
+      `- complex_system: Architecture, wide refactor, DB schema/migration, security/auth, shared core contracts`,
+      `- unknown: Unclear/unrecognized request -> MUST choose strategy 'standard_flow'`,
+      `\n## Strategies:`,
+      `- direct_execute: Only for trivial low-risk micro_fix (1 worker -> check -> 1 fast review, skips Spec/Planner/Acceptor). Never use if unsure or touching auth/DB/migrations/shared contracts/build config.`,
+      `- light_flow: Fast spec + 1 worker + verify + 1 review (skips Skeptic/Planner/Acceptor). Good for qa_or_audit, prototype_demo, docs_or_config, simple single_feature.`,
+      `- standard_flow: Full Spec + Skeptic + Planner (or suggestedTasks) + parallel workers + Verify + Review (2 rounds) + Final Acceptor.`,
+      `- full_rigor: Full G1->G9 with up to 3 review rounds for complex_system/high-risk changes.`,
+      `\nReturn strict JSON matching the schema. Keep suggestedCheckCmd short & Windows PowerShell 5.1-safe (no raw 'git status').`,
+    ].join("\n");
+
+    let triage: TriageDecision;
+    let tokensUsed = 0;
+    try {
+      const res = await this.runner.run({
+        workspaceRoot: this.options.workspaceRoot,
+        runId: state.runId,
+        taskId: triageId,
+        prompt,
+        model: leadModel,
+        configuredCliPath: this.options.configuredCliPath,
+        jsonSchema: TRIAGE_SCHEMA,
+        maxWallTimeMs: 120_000,
+        printTimeoutSeconds: 120,
+        onEvent: this.createWorkerEventHandler(state, triageId),
+        onPid: (pid) => this.attachAgentPid(state, triageId, pid),
+      });
+      tokensUsed = res.usage.totalTokens;
+      this.addUsage(state, res.usage);
+
+      if (this.manuallyStoppedTasks.delete(`${state.runId}::${triageId}`)) {
+        this.finishAgent(state, triageId, "stopped", tokensUsed, this.escCopy("Stopped by user", "Đã dừng", "停止済"));
+        if (!TERMINAL_OR_PAUSED_STAGES.has(state.stage)) {
+          state.activeWorker = undefined;
+          this.setStage(state, "STOPPED");
+        }
+        return false;
+      }
+      if (this.isStopped(state.runId)) {
+        this.finishAgent(state, triageId, "stopped", tokensUsed);
+        return false;
+      }
+      if (res.quotaExceeded) {
+        const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
+        this.finishAgent(state, triageId, "stopped", tokensUsed, this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限"));
+        state.activeWorker = undefined;
+        state.lastError = msg;
+        this.setStage(state, "PAUSED_QUOTA");
+        return false;
+      }
+
+      if (res.timedOut || res.exitCode !== 0 || !res.structuredOutput) {
+        const errMsg = res.error || "Triage returned no structured output";
+        triage = normalizeTriageDecision(null, `AI triage fallback (${errMsg.slice(0, 120)}); using safe standard flow.`);
+        this.appendLedger(state.runId, `Triage fallback triggered: ${errMsg}`);
+      } else {
+        triage = normalizeTriageDecision(res.structuredOutput);
+        if (res.conversationId) {
+          triage.conversationId = res.conversationId;
+        }
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      triage = normalizeTriageDecision(null, `AI triage error fallback (${errMsg.slice(0, 120)}); using safe standard flow.`);
+      this.appendLedger(state.runId, `Triage exception fallback: ${errMsg}`);
+    }
+
+    state.triage = triage;
+    state.flowTier = triage.tier;
+    state.maxReviewRounds =
+      triage.strategy === "full_rigor" ? 3 : triage.strategy === "standard_flow" ? 2 : 1;
+
+    const srcTag = triage.source === "ai" ? "AI" : "fallback";
+    const summary = this.escCopy(
+      `${triage.category} -> ${triage.strategy} (${srcTag})`,
+      `${triage.category} → ${triage.strategy} (${srcTag})`,
+      `${triage.category} → ${triage.strategy} (${srcTag})`
+    );
+    if (triage.source === "fallback") {
+      this.recordAgentError(state, triageId, triage.reason);
+    }
+    this.finishAgent(state, triageId, "completed", tokensUsed, summary);
+    this.recordMilestone(
+      state,
+      triage.source === "ai" ? "stage" : "warn",
+      this.escCopy(
+        `Triage (${srcTag}): ${triage.category} -> ${triage.strategy} · ${triage.reason}`,
+        `Phân loại (${srcTag}): ${triage.category} → ${triage.strategy} · ${triage.reason}`,
+        `分類 (${srcTag}): ${triage.category} → ${triage.strategy} · ${triage.reason}`
+      )
+    );
+    this.appendLedger(
+      state.runId,
+      `Triage resolved (${srcTag}): category=${triage.category}, strategy=${triage.strategy}, tier=${triage.tier}, modifyCode=${triage.shouldModifySourceCode}, risks=[${triage.riskSignals.join(",")}], reason=${triage.reason}`
+    );
+
+    if (triage.strategy === "direct_execute" && !state.specHash && state.tasks.length === 0) {
+      this.applyDirectExecuteFastPath(state, triage);
+    }
+
+    this.writeSharedBriefing(state);
+    this.saveState(state);
+    return true;
+  }
+
+  private applyDirectExecuteFastPath(state: RunState, triage: TriageDecision): void {
+    const safeOwned = triage.impactedAreas
+      .map((p) => p.trim().replace(/\\/g, "/").replace(/^\.\//, ""))
+      .filter(
+        (p) =>
+          p.length > 0 &&
+          !p.includes("..") &&
+          !/^[/\\]|^[a-zA-Z]:/.test(p) &&
+          fs.existsSync(path.join(this.options.workspaceRoot, p))
+      );
+    const specLocations = safeOwned.length > 0 ? Array.from(new Set(safeOwned)) : ["."];
+    // Use "**" for the solo direct worker lease so companion files (e.g. .tsx + .css) aren't
+    // falsely rolled back; shouldAutoEscalateFromActualDiff guards sensitive & wide edits post-run.
+    const ownedPaths = ["**"];
+
+    const specPolicy = this.options.callbacks?.getPermissionPolicy?.();
+    const rawCmd = triage.suggestedCheckCmd?.trim() || "";
+    const canUseCmd =
+      rawCmd.length > 0 &&
+      !/\bgit\s+status\b/i.test(rawCmd) &&
+      !getAcceptanceCommandBlockReason(rawCmd, this.options.workspaceRoot, specPolicy);
+
+    const spec: RunSpec = {
+      runId: state.runId,
+      version: 1,
+      originalRequest: state.originalRequest,
+      interpretation: triage.reason || state.originalRequest.slice(0, 200),
+      goals: [state.originalRequest.slice(0, 240)],
+      nonGoals: ["Do not modify unrelated files or refactor outside the request scope."],
+      assumptions: [],
+      requirements: [
+        {
+          id: "R1",
+          text: state.originalRequest.slice(0, 300),
+          priority: "must",
+          changeLocations: specLocations.map((p) => ({ path: p, kind: "modify" as const })),
+          acceptance: [
+            canUseCmd
+              ? {
+                  id: "R1-A1",
+                  how: "command" as const,
+                  check: rawCmd,
+                  expect: "Exit code 0 with requested change verified",
+                }
+              : {
+                  id: "R1-A1",
+                  how: "rubric" as const,
+                  check: triage.verificationHint || "Inspect diff against original request",
+                  expect: "Requested micro-fix is implemented cleanly with no unrelated edits",
+                },
+          ],
+        },
+      ],
+      constraints: ["Keep changes minimal and strictly scoped to the request."],
+      sharedFiles: [],
+      openQuestions: [],
+      complexity: {
+        tier: "small",
+        score: 2,
+        reason: triage.reason,
+        skipSpecReview: true,
+        skipPlanner: true,
+        skipFinalAcceptor: true,
+        suggestedMaxReviewRounds: 1,
+      },
+    };
+    spec.specHash = computeSpecHash(spec);
+    state.spec = spec;
+    state.specHash = spec.specHash;
+    writeJsonAtomic(path.join(this.getRunDir(state.runId), "spec.json"), spec);
+
+    const directTask: TaskDag = {
+      runId: state.runId,
+      tasks: [
+        {
+          id: "T1",
+          title: this.escCopy("Direct fix", "Sửa trực tiếp", "直接修正"),
+          role: "worker",
+          requirementIds: ["R1"],
+          dependsOn: [],
+          ownedPaths,
+          forbiddenPaths: [".env*", ".git/**", ".agy-run/**"],
+          ...(canUseCmd ? { doneCheck: rawCmd } : {}),
+          brief: [
+            `Direct fast-path task (category: ${triage.category}).`,
+            `Original request: ${state.originalRequest}`,
+            triage.impactedAreas.length > 0 ? `Likely impacted areas: ${triage.impactedAreas.join(", ")}` : "",
+            triage.verificationHint ? `Verification hint: ${triage.verificationHint}` : "",
+            `Keep the edit minimal, verify your change, and do NOT modify unrelated files.`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        },
+      ],
+    };
+    this.registerScheduledDag(state, directTask, [directTask.tasks]);
+    this.appendLedger(
+      state.runId,
+      `Direct-execute fast-path applied (ownedPaths=${ownedPaths.join(", ")}, cmd=${canUseCmd ? rawCmd : "manual"}).`
+    );
+  }
+
   private async runSpecStage(state: RunState, workerModel: string, reviewerModel: string): Promise<boolean> {
-    let maxRounds = state.flowTier === "small" ? 1 : 2;
-    let specWriterConvId: string | undefined;
+    let maxRounds = 2;
+    let specWriterConvId: string | undefined =
+      state.triage?.conversationId && workerModel === reviewerModel
+        ? state.triage.conversationId
+        : undefined;
     let specReviewerConvId: string | undefined;
     const prevSpecEsc = [...(state.escalations || [])]
       .reverse()
       .find((e) => e.id.startsWith("esc-spec-conv-") && e.message?.trim());
     let feedback = prevSpecEsc ? prevSpecEsc.message.trim() : "";
+    const triageHint = state.triage
+      ? [
+          `\nAI Triage context: category='${state.triage.category}', strategy='${state.triage.strategy}', shouldModifySourceCode=${state.triage.shouldModifySourceCode}.`,
+          state.triage.reason ? `Triage reason: ${state.triage.reason}` : "",
+          !state.triage.shouldModifySourceCode
+            ? "IMPORTANT: This is a read-only/research/audit request. Do NOT propose edits to source code and do NOT add heavy repo-wide build/test ACs."
+            : "",
+          state.triage.category === "prototype_demo"
+            ? "Focus acceptance criteria on verifying the demo/prototype files rather than unrelated repo-wide checks."
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : "";
 
     for (let round = 1; round <= maxRounds; round++) {
       if (this.isStopped(state.runId)) return false;
@@ -2237,6 +2576,7 @@ export class DagScheduler {
         : [
             `Execute Step 0 (spec-and-verify) in read-only mode for run '${state.runId}'.`,
             `Original request (verbatim): ${state.originalRequest}`,
+            triageHint,
             attachmentsBlock ? `\n${attachmentsBlock}` : "",
             feedback ? `\nFix these issues from previous round:\n${feedback}` : "",
             `\nRules: Do NOT modify source files. Only inspect real files in workspace and output the exact Spec JSON.`,
@@ -2377,11 +2717,31 @@ export class DagScheduler {
       }
       this.finishAgent(state, specTaskId, "completed", res.usage.totalTokens, this.escCopy("Analysis ready", "Đã phân tích xong", "調査完了"));
 
-      // Resolve AI self-assessed complexity with deterministic safety guardrails (0 extra CLI spawns)
+      // Resolve AI self-assessed complexity with deterministic safety guardrails & triage floors (0 extra CLI spawns)
       const effective = resolveEffectiveComplexity(spec, state.flowTier);
+      if (state.triage?.strategy === "full_rigor") {
+        effective.tier = "large";
+        effective.skipSpecReview = false;
+        effective.skipPlanner = false;
+        effective.skipFinalAcceptor = false;
+        effective.maxSpecRounds = 2;
+        effective.maxReviewRounds = 3;
+      } else if (state.triage?.strategy === "standard_flow" && effective.tier === "small") {
+        effective.tier = "medium";
+        effective.skipSpecReview = false;
+        effective.skipFinalAcceptor = false;
+        effective.maxSpecRounds = 2;
+        effective.maxReviewRounds = 2;
+      } else if (state.triage?.strategy === "light_flow" && effective.tier === "small") {
+        // Respect AI Spec Writer when it explicitly requests review/acceptance after reading real code
+        effective.skipSpecReview = spec.complexity?.skipSpecReview === false ? false : true;
+        effective.skipFinalAcceptor = spec.complexity?.skipFinalAcceptor === false ? false : true;
+        effective.maxSpecRounds = effective.skipSpecReview ? 1 : 2;
+        effective.maxReviewRounds = 1;
+      }
       state.flowTier = effective.tier;
       state.maxReviewRounds = effective.maxReviewRounds;
-      maxRounds = effective.maxSpecRounds;
+      maxRounds = Math.max(round, effective.maxSpecRounds);
       if (round === 1) {
         const skippedParts: string[] = [];
         if (effective.skipSpecReview) skippedParts.push(this.escCopy("Spec Review", "Phản biện", "仕様レビュー"));
@@ -3940,12 +4300,15 @@ export class DagScheduler {
     const effectiveComplexity = state.spec
       ? resolveEffectiveComplexity(state.spec, state.flowTier)
       : null;
+    const isReadOnlyAudit =
+      state.triage?.category === "qa_or_audit" && !state.triage.shouldModifySourceCode;
     if (
-      (state.flowTier === "small" || effectiveComplexity?.skipFinalAcceptor) &&
-      state.touchedFiles.length > 0 &&
+      !state.triage?.autoEscalated &&
+      (state.flowTier === "small" || effectiveComplexity?.skipFinalAcceptor || isReadOnlyAudit) &&
+      (state.touchedFiles.length > 0 || isReadOnlyAudit) &&
       !state.evidence.some((e) => !e.passed)
     ) {
-      this.appendLedger(state.runId, "Final acceptance fast-passed for small-tier / AI-assessed task.");
+      this.appendLedger(state.runId, "Final acceptance fast-passed for small-tier / AI-assessed / read-only audit task.");
       return true;
     }
     const failedMachine = state.evidence.filter((e) => !e.passed);

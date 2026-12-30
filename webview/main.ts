@@ -159,7 +159,7 @@ const teamSlotBars = document.getElementById("teamSlotBars");
 const teamSlotLabel = document.getElementById("teamSlotLabel");
 const btnTeamResume = document.getElementById("btnTeamResume") as HTMLButtonElement | null;
 const btnTeamStop = document.getElementById("btnTeamStop") as HTMLButtonElement | null;
-const btnTeamSkills = document.getElementById("btnTeamSkills") as HTMLButtonElement | null;
+const topbarSep = document.getElementById("topbarSep");
 const btnMenuTeamRefresh = document.getElementById("btnMenuTeamRefresh") as HTMLButtonElement | null;
 
 const chatHistoryView = document.getElementById("chatHistoryView");
@@ -215,8 +215,11 @@ const geminiMdConflictText = document.getElementById("geminiMdConflictText")!;
 const skillsRestartBanner = document.getElementById("skillsRestartBanner")!;
 const btnRestartForSkills = document.getElementById("btnRestartForSkills") as HTMLButtonElement;
 const skillsGlobalError = document.getElementById("skillsGlobalError")!;
+const skillsNoticeBanner = document.getElementById("skillsNoticeBanner");
+let skillsNoticeTimerId: number | null = null;
 const skillsListView = document.getElementById("skillsListView")!;
 const skillsSearchInput = document.getElementById("skillsSearchInput") as HTMLInputElement;
+const btnAutoBootstrapSkills = document.getElementById("btnAutoBootstrapSkills") as HTMLButtonElement | null;
 const btnRefreshSkills = document.getElementById("btnRefreshSkills") as HTMLButtonElement;
 const btnAddSkill = document.getElementById("btnAddSkill") as HTMLButtonElement;
 const skillsList = document.getElementById("skillsList")!;
@@ -659,9 +662,11 @@ function syncTopbarControls(): void {
 
   // Unified topbar right slot (hide buttons unusable in current tab/layout)
   btnNewChat.classList.toggle("hidden", isHarness);
-  btnTeamResume?.classList.toggle("hidden", !(isHarness && teamState.hasRun && teamState.canContinue));
-  btnTeamStop?.classList.toggle("hidden", !(isHarness && teamState.running));
-  btnTeamSkills?.classList.toggle("hidden", !isHarness);
+  const showTeamResume = isHarness && teamState.hasRun && teamState.canContinue;
+  const showTeamStop = isHarness && teamState.running;
+  btnTeamResume?.classList.toggle("hidden", !showTeamResume);
+  btnTeamStop?.classList.toggle("hidden", !showTeamStop);
+  topbarSep?.classList.toggle("hidden", isHarness && !showTeamResume && !showTeamStop);
   btnMenuTeamRefresh?.classList.toggle("hidden", !isHarness);
 }
 
@@ -1121,7 +1126,7 @@ btnTeamSubGraph?.addEventListener("click", () => harnessPanel.setSubView("graph"
 btnTeamSubConsole?.addEventListener("click", () => harnessPanel.setSubView("console"));
 btnTeamResume?.addEventListener("click", () => harnessPanel.resumeActiveRun());
 btnTeamStop?.addEventListener("click", () => harnessPanel.stopAll());
-btnTeamSkills?.addEventListener("click", () => harnessPanel.bootstrapSkills());
+btnAutoBootstrapSkills?.addEventListener("click", () => harnessPanel.bootstrapSkills());
 btnMenuTeamRefresh?.addEventListener("click", () => {
   closeAllPopovers();
   harnessPanel.refresh();
@@ -4502,7 +4507,28 @@ function finishAssistantTurn(
   scrollToBottomIfNeeded();
 }
 
+function showSkillsNotice(message: string, level: "info" | "warn" | "error" = "info"): void {
+  if (!skillsNoticeBanner) return;
+  if (skillsNoticeTimerId !== null) {
+    clearTimeout(skillsNoticeTimerId);
+    skillsNoticeTimerId = null;
+  }
+  skillsNoticeBanner.textContent = message;
+  skillsNoticeBanner.classList.remove("hidden", "lv-info", "lv-warn", "lv-error");
+  skillsNoticeBanner.classList.add(`lv-${level}`);
+  if (level === "info") {
+    skillsNoticeTimerId = window.setTimeout(() => {
+      skillsNoticeBanner.classList.add("hidden");
+      skillsNoticeTimerId = null;
+    }, 5500);
+  }
+}
+
 function showActiveTabNotice(message: string, level: "info" | "warn" | "error" = "error"): void {
+  if (!settingsPanel.classList.contains("hidden") && activeSettingsTab === "skills") {
+    showSkillsNotice(message, level);
+    return;
+  }
   if (composerExecMode === "harness") {
     harnessPanel.showNotice(message, level);
   } else {

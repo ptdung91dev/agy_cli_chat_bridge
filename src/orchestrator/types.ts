@@ -53,6 +53,39 @@ export interface SpecAssumption {
   confirmedByUser: boolean;
 }
 
+export type RequestCategory =
+  | "qa_or_audit"
+  | "prototype_demo"
+  | "docs_or_config"
+  | "micro_fix"
+  | "single_feature"
+  | "bug_investigation"
+  | "multi_change"
+  | "complex_system"
+  | "unknown";
+
+export type ExecutionStrategy =
+  | "direct_execute"
+  | "light_flow"
+  | "standard_flow"
+  | "full_rigor";
+
+export interface TriageDecision {
+  category: RequestCategory;
+  strategy: ExecutionStrategy;
+  tier: RunFlowTier;
+  shouldModifySourceCode: boolean;
+  impactedAreas: string[];
+  riskSignals: string[];
+  reason: string;
+  verificationHint?: string;
+  suggestedCheckCmd?: string;
+  source: "ai" | "fallback";
+  conversationId?: string;
+  autoEscalated?: boolean;
+  autoEscalateReason?: string;
+}
+
 export interface ComplexityAssessment {
   tier: RunFlowTier;
   score: number;
@@ -326,6 +359,7 @@ export interface RunState {
   originalRequest: string;
   attachments?: RunAttachmentRef[];
   flowTier: RunFlowTier;
+  triage?: TriageDecision;
   stage: RunStage;
   activeWorker?: string;
   phaseDetail?: string;
