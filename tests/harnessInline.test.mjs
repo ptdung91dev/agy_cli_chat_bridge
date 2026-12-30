@@ -746,4 +746,12 @@ describe("Harness inline chat integration & live events", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("harnessPanel toggles inspector open/closed when clicking diagram node boxes", () => {
+    const src = fs.readFileSync(path.resolve("webview/harnessPanel.ts"), "utf8");
+    assert.match(src, /let selectedNodeId:\s*string\s*\|\s*null\s*=\s*LEAD_NODE_ID/);
+    assert.match(src, /function buildInspectorHtml[\s\S]*?if\s*\(!selectedNodeId\)\s*return\s*"";/);
+    assert.match(src, /selectedNodeId\s*=\s*selectedNodeId\s*===\s*id\s*\?\s*null\s*:\s*id;/);
+    assert.match(src, /selectedNodeId\s*!==\s*null\s*&&\s*selectedNodeId\s*!==\s*LEAD_NODE_ID/);
+  });
 });

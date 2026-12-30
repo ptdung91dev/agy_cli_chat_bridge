@@ -322,7 +322,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
   let subView: "graph" | "console" = "graph";
   let consoleFilter = "ALL";
   let promptOpen = false;
-  let selectedNodeId: string = LEAD_NODE_ID;
+  let selectedNodeId: string | null = LEAD_NODE_ID;
   let elapsedTimerId: number | null = null;
   let resizeObs: ResizeObserver | null = null;
   let lastRunIdRendered: string | null = null;
@@ -620,10 +620,10 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         : SVG.circle;
     const durLabel = formatElapsedMs(computeRunElapsedMs(run, running));
     const durText = `${durLabel} · ${formatShortTokens(run.usage.totalTokens)}`;
-    const tagText = locale === "vi" ? "TỔNG" : locale === "ja" ? "統括" : "LEAD";
+    const tagText = locale === "vi" ? "ĐIỀU PHỐI" : locale === "ja" ? "統括" : "LEAD";
 
     return `
-      <button type="button" class="h-node-box is-master st-${st}${isSel ? " is-selected" : ""}" data-h-node="${LEAD_NODE_ID}">
+      <button type="button" class="h-node-box is-master st-${st}${isSel ? " is-selected" : ""}" data-h-node="${LEAD_NODE_ID}" aria-expanded="${isSel ? "true" : "false"}">
         <span class="h-person-ico">${SVG.personLead}</span>
         <span class="h-node-body">
           <span class="h-node-top">
@@ -659,7 +659,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       (node.dependsOn.length > 0 ? t(locale, "harnessWaitsFor", { deps: node.dependsOn.join(", ") }) : node.title || "-");
 
     return `
-      <button type="button" class="h-node-box st-${st}${isSel ? " is-selected" : ""}" data-h-node="${escapeHtml(node.id)}">
+      <button type="button" class="h-node-box st-${st}${isSel ? " is-selected" : ""}" data-h-node="${escapeHtml(node.id)}" aria-expanded="${isSel ? "true" : "false"}">
         <span class="h-person-ico">${SVG.personWorker}</span>
         <span class="h-node-body">
           <span class="h-node-top">
@@ -677,12 +677,14 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
   }
 
   function buildInspectorHtml(run: RunState, locale: UiLocale, running: boolean): string {
+    if (!selectedNodeId) return "";
     const isLead = selectedNodeId === LEAD_NODE_ID;
     const selAgent = !isLead ? run.agents?.find((a) => a.id === selectedNodeId) : undefined;
     const effectiveLead = isLead || !selAgent;
 
+    const leadTag = locale === "vi" ? "ĐIỀU PHỐI" : locale === "ja" ? "統括" : "LEAD";
     const title = effectiveLead
-      ? `${t(locale, "harnessCoordLabel")} (LEAD)`
+      ? `${t(locale, "harnessCoordLabel")} (${leadTag})`
       : `${t(locale, getRoleLabelKey(selAgent.role))} (${selAgent.id})`;
     const shortModel = selAgent?.model ? selAgent.model.replace(/^gemini-/, "") : "";
     const metaParts = effectiveLead
@@ -888,7 +890,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       selectedNodeId = LEAD_NODE_ID;
       consoleFilter = "ALL";
     }
-    if (run && selectedNodeId !== LEAD_NODE_ID && !run.agents?.some((a) => a.id === selectedNodeId)) {
+    if (run && selectedNodeId !== null && selectedNodeId !== LEAD_NODE_ID && !run.agents?.some((a) => a.id === selectedNodeId)) {
       selectedNodeId = LEAD_NODE_ID;
     }
 
@@ -1214,7 +1216,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       b.addEventListener("click", () => {
         const id = b.dataset.hNode;
         if (!id) return;
-        selectedNodeId = id;
+        selectedNodeId = selectedNodeId === id ? null : id;
         render();
       })
     );
