@@ -34,7 +34,7 @@ function runGuard(inputObj, env = {}) {
 }
 
 describe("permissionPolicy & smart guard", () => {
-  it("isDbMutatingCommand が prisma generate 等を read-only、push/migrate/DML/DDL を mutation と判定すること", async () => {
+  it("isDbMutatingCommand classifies prisma generate etc. as read-only and push/migrate/DML/DDL as mutations", async () => {
     const { isDbMutatingCommand, buildPermissionRuleLines } = await loadBundledModule(
       "src/shared/permissionPolicy.ts"
     );
@@ -73,7 +73,7 @@ describe("permissionPolicy & smart guard", () => {
     assert.equal(viStrict.length, 3);
   });
 
-  it("PowerShell 検証コマンドを誤ブロックせず、3 つの権限トグルを正確に強制すること", () => {
+  it("allows safe PowerShell verification commands and enforces all three permission toggles", () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-policy-"));
     const outsideFile = path.join(os.tmpdir(), "outside-agy-test.txt");
     try {

@@ -62,7 +62,9 @@ import { OrchestratorService } from "../orchestrator/orchestratorService.js";
 import { pathsMayOverlap } from "../orchestrator/specValidator.js";
 import {
   buildQueuedPromptSummary,
+  isNoQuestionApprovalMode,
   normalizeApprovalModeId,
+  pickAutoApprovePermissionOption,
   shouldAttemptYoloRestore,
   shouldAutoRunNextQueuedPrompt,
   shouldPreventYoloDowngrade,
@@ -201,7 +203,8 @@ export class GeminiChatViewProvider
       context.extensionPath,
       () => this.indexer.getWorkspaceRoot(),
       this.quotaTracker,
-      () => this.getUiLocale()
+      () => this.getUiLocale(),
+      () => this.isTurboMode()
     );
     this.orchestrator.on("snapshot", (orchestratorState) => {
       this.postMessage({ type: "orchestratorStateUpdated", orchestratorState });
@@ -932,6 +935,19 @@ export class GeminiChatViewProvider
 
         nextClient.on("permissionRequest", (event: AcpPermissionEvent) => {
           if (this.client !== nextClient) return;
+          if (this.isTurboMode()) {
+            const optionId = pickAutoApprovePermissionOption(event.options);
+            if (optionId) {
+              nextClient.respondPermission(event.requestId, {
+                outcome: "selected",
+                optionId,
+              });
+              this.outputChannel.appendLine(
+                `[Turbo] Auto-approved permission: ${event.toolCall.title} (${optionId})`
+              );
+              return;
+            }
+          }
           this.pendingPermissionIds.add(event.requestId);
           if (normalizeApprovalModeId(this.currentModeId) === "yolo") {
             this.restoreYoloAfterPermission = true;
@@ -1357,6 +1373,17 @@ export class GeminiChatViewProvider
     if (this.isUserSettingMode) {
       return;
     }
+    if (
+      normalizeApprovalModeId(this.currentModeId).toLowerCase() === "turbo" &&
+      !isNoQuestionApprovalMode(modeId)
+    ) {
+      this.outputChannel.appendLine(
+        `[Turbo] Ignoring unsolicited CLI mode downgrade (${modeId}); staying in Turbo mode.`
+      );
+      this.currentModeId = "turbo";
+      this.postMessage({ type: "modeUpdated", modeId: "turbo" });
+      return;
+    }
     const now = Date.now();
     if (
       shouldPreventYoloDowngrade({
@@ -1532,15 +1559,58 @@ export class GeminiChatViewProvider
     }
   }
 
+  private isTurboMode(): boolean {
+    return (
+      isNoQuestionApprovalMode(this.currentModeId) ||
+      this.getPermissionPolicy().turboNoQuestion === true
+    );
+  }
+
+  private ensureTurboInModes(modes: ModeOption[]): ModeOption[] {
+    if (modes.some((m) => normalizeApprovalModeId(m.id).toLowerCase() === "turbo")) {
+      return modes;
+    }
+    const next = [...modes];
+    const autoIdx = next.findIndex((m) => normalizeApprovalModeId(m.id).toLowerCase() === "auto");
+    const turboEntry: ModeOption = { id: "turbo", name: "Turbo" };
+    if (autoIdx >= 0) {
+      next.splice(autoIdx + 1, 0, turboEntry);
+    } else {
+      next.push(turboEntry);
+    }
+    return next;
+  }
+
   private async handleSetMode(modeId: string): Promise<void> {
     await this.ensureConnected();
     if (!this.client?.isRunning || !this.currentSessionId) return;
-    // ユーザー自身の明示的なモード変更が許可ガードに阻まれないよう先に解除する
     this.resetPermissionModeGuard();
     this.isUserSettingMode = true;
     try {
+      const normalized = normalizeApprovalModeId(modeId).toLowerCase();
+      if (normalized === "turbo") {
+        const cliMode =
+          this.modes.find((m) => normalizeApprovalModeId(m.id).toLowerCase() === "yolo")?.id ??
+          this.modes.find((m) => normalizeApprovalModeId(m.id).toLowerCase() === "auto")?.id;
+        if (cliMode) {
+          await this.client.setMode(this.currentSessionId, cliMode);
+        }
+        this.currentModeId = "turbo";
+        const config = vscode.workspace.getConfiguration("geminiCliChat");
+        await config.update("defaultApprovalMode", "turbo", vscode.ConfigurationTarget.Global);
+        this.orchestrator.syncPolicyToWorkspace();
+        this.postMessage({ type: "modeUpdated", modeId: "turbo" });
+        return;
+      }
       await this.client.setMode(this.currentSessionId, modeId);
       this.currentModeId = modeId;
+      const config = vscode.workspace.getConfiguration("geminiCliChat");
+      const currentDefault = config.get<string>("defaultApprovalMode", "auto").trim().toLowerCase();
+      if (currentDefault === "turbo") {
+        const nextDefault = normalizeApprovalModeId(modeId);
+        await config.update("defaultApprovalMode", nextDefault, vscode.ConfigurationTarget.Global);
+      }
+      this.orchestrator.syncPolicyToWorkspace();
       this.postMessage({ type: "modeUpdated", modeId });
     } catch (err) {
       this.notifyError(`承認モード '${modeId}' へ切り替えできません: ${formatError(err)}`);
@@ -1911,7 +1981,7 @@ export class GeminiChatViewProvider
       this.currentModelId = res.models.currentModelId;
     }
     if (res.modes?.availableModes) {
-      this.modes = res.modes.availableModes;
+      this.modes = this.ensureTurboInModes(res.modes.availableModes);
     }
     if (res.modes?.currentModeId) {
       this.currentModeId = res.modes.currentModeId;
@@ -1983,7 +2053,29 @@ export class GeminiChatViewProvider
         )
       : undefined;
     const sessionCurrentMode = res.modes?.currentModeId;
-    if (
+    if (defaultMode.toLowerCase() === "turbo") {
+      const cliMode =
+        res.modes?.availableModes?.find((m) => normalizeApprovalModeId(m.id).toLowerCase() === "yolo") ??
+        res.modes?.availableModes?.find((m) => normalizeApprovalModeId(m.id).toLowerCase() === "auto");
+      if (cliMode && (!sessionCurrentMode || normalizeApprovalModeId(sessionCurrentMode) !== normalizeApprovalModeId(cliMode.id))) {
+        try {
+          await this.client.setMode(res.sessionId, cliMode.id);
+          if (res.modes) {
+            res.modes.currentModeId = cliMode.id;
+          }
+        } catch (err) {
+          this.outputChannel.appendLine(
+            `[Turbo] Failed to set underlying CLI mode '${cliMode.id}': ${formatError(err)}`
+          );
+        }
+      }
+      if (res.modes) {
+        res.modes.currentModeId = "turbo";
+      }
+      this.currentModeId = "turbo";
+      this.postMessage({ type: "modeUpdated", modeId: "turbo" });
+      this.outputChannel.appendLine("[Turbo] Applied default Turbo (No-question) mode.");
+    } else if (
       targetMode &&
       (!sessionCurrentMode ||
         normalizeApprovalModeId(sessionCurrentMode) !== defaultMode)
@@ -2019,6 +2111,7 @@ export class GeminiChatViewProvider
       allowOutsideWorkspaceFiles: config.get<boolean>("allowOutsideWorkspaceFiles", false),
       dbAccessMode: config.get<"readonly" | "readwrite">("dbAccessMode", "readonly"),
       doFirstAskLess: config.get<boolean>("doFirstAskLess", true),
+      turboNoQuestion: isNoQuestionApprovalMode(this.currentModeId),
     });
   }
 

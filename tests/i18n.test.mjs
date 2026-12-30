@@ -19,7 +19,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("i18n", () => {
-  it("resolveUiLocale が en / vi / ja / custom を正しく解決すること", async () => {
+  it("resolveUiLocale resolves en, vi, ja, and custom correctly", async () => {
     const { resolveUiLocale, t } = await loadBundledModule("src/shared/i18n.ts");
     assert.equal(resolveUiLocale("en"), "en");
     assert.equal(resolveUiLocale("vi"), "vi");
@@ -31,7 +31,7 @@ describe("i18n", () => {
     assert.equal(t("ja", "queueTitle", { count: 3 }), "送信待ち (3)");
   });
 
-  it("en / vi / ja の全キーが一致し空文字がないこと", async () => {
+  it("all keys match across en, vi, and ja with no empty values", async () => {
     const { UI_MESSAGES } = await loadBundledModule("src/shared/i18n.ts");
     const enKeys = Object.keys(UI_MESSAGES.en).sort();
     for (const loc of ["vi", "ja"]) {
@@ -43,7 +43,7 @@ describe("i18n", () => {
     }
   });
 
-  it("package.json が英語統一され、replyLanguage の既定・順序が en -> vi -> ja -> custom であること", () => {
+  it("package.json uses English consistently with replyLanguage defaulting to en in order en -> vi -> ja -> custom", () => {
     const raw = fs.readFileSync(path.resolve("package.json"), "utf8");
     assert.doesNotMatch(raw, /[\u3040-\u30ff\u4e00-\u9faf]/);
     const pkg = JSON.parse(raw);

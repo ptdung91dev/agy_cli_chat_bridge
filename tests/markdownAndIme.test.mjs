@@ -19,7 +19,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("imeGuard", () => {
-  it("CJK IME 変換中および compositionend 直後の Enter 送信をブロックすること", async () => {
+  it("blocks Enter submission during CJK IME composition and right after compositionend", async () => {
     const { isImeComposingEnter, shouldSubmitOnEnter } = await loadBundledModule(
       "webview/imeGuard.ts"
     );
@@ -90,7 +90,7 @@ describe("imeGuard", () => {
 });
 
 describe("markdown renderer", () => {
-  it("HTML タグをエスケープして XSS を防ぎ、コードブロックを正しく描画すること", async () => {
+  it("escapes HTML tags to prevent XSS and renders code blocks properly", async () => {
     const { renderMarkdown } = await loadBundledModule("webview/markdown.ts");
 
     const html = renderMarkdown(

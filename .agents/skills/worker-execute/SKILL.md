@@ -6,10 +6,15 @@ description: 'Quy tắc thực thi cho CLI worker chạy song song trên cùng 1
 # Worker Execute
 
 ## Ranh giới bắt buộc
-- Chỉ tạo/sửa file nằm trong `ownedPaths` được giao. **Tuyệt đối không sửa** `forbiddenPaths` hoặc `sharedFiles` không thuộc quyền.
-- Không chạy Prisma, không chạy SQL phá hoại (`DELETE`, `UPDATE`, `DROP`, `TRUNCATE`), không sửa `.env`/secret.
-- Không chạy lệnh ghi file bằng shell (`Set-Content`, `Out-File`, redirection `>`, `rm -rf`). Dùng `write_file`/`edit_file`.
-- Không chạy global build/install đồng thời khi đang ở wave song song; chỉ chạy `doneCheck` phạm vi hẹp nếu được cho phép.
+- **Khi chạy wave song song** (nhiều worker cùng lúc):
+  - Chỉ tạo/sửa file nằm trong `ownedPaths` được giao. **Tuyệt đối không sửa** `forbiddenPaths` hoặc `sharedFiles` không thuộc quyền.
+  - Không chạy lệnh ghi file bằng shell (`Set-Content`, `Out-File`, redirection `>`, `rm -rf`). Dùng `write_file`/`edit_file`.
+  - Không chạy global build/install đồng thời; chỉ chạy `doneCheck` phạm vi hẹp nếu được cho phép.
+- **Khi prompt ghi rõ `Full workspace allowed (running solo)`** (chỉ có 1 worker đang chạy):
+  - Được phép tạo/sửa mọi file không phải secret bên trong workspace, bao gồm tải/ghi asset nhị phân (`.ttf`, `.png`, `.pdf`, ...) bằng PowerShell (`New-Item`, `Invoke-WebRequest -OutFile`) hoặc Node script.
+- **Luôn giữ trong mọi trường hợp**:
+  - Tuân thủ chính sách DB hiện tại (nếu Read-only thì không chạy Prisma push/migrate hay SQL phá hoại `DELETE`, `UPDATE`, `DROP`, `TRUNCATE`).
+  - Tuyệt đối không sửa `.env`/secret và không sửa ngoài workspace (nếu bị tắt).
 
 ## Tiêu chuẩn thiết kế & ngôn ngữ (Tránh dấu vết AI)
 - Không dùng dấu gạch dài (`—`, `―`, `–`) trong câu chữ/UI; dùng dấu câu tự nhiên (`,`, `:`, `.`, `()`, `·`). Không nhồi emoji trang trí hoặc câu khẩu hiệu kiểu AI.

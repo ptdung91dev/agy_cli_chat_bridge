@@ -20,7 +20,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("specValidator & DAG scheduling", () => {
-  it("Spec の必須項目・パス実在・AC 検証可能性を厳格に検証すること", async () => {
+  it("validates required spec fields, path existence, and testable acceptance criteria strictly", async () => {
     const { validateSpec, computeSpecHash } = await loadBundledModule(
       "src/orchestrator/specValidator.ts"
     );
@@ -78,7 +78,7 @@ describe("specValidator & DAG scheduling", () => {
     }
   });
 
-  it("ownedPaths が重なる task を自動で別 Wave に直列化し、循環依存や未紐付け task を検出すること", async () => {
+  it("serializes tasks with overlapping ownedPaths into separate waves and detects cycles or unlinked tasks", async () => {
     const { validateAndScheduleDag, filterFindingsWithEvidence } = await loadBundledModule(
       "src/orchestrator/specValidator.ts"
     );

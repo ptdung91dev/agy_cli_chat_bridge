@@ -128,7 +128,8 @@ export function resolveGeminiCliCommand(
   approvalMode?: string,
   options: Omit<AgyCliOptions, "skipPermissions"> & { skipPermissions?: boolean } = {}
 ): ResolvedCliCommand {
-  const legacyYolo = (approvalMode || "").trim().toLowerCase() === "yolo";
+  const normalizedApproval = (approvalMode || "").trim().toLowerCase();
+  const legacyYolo = normalizedApproval === "yolo" || normalizedApproval === "turbo";
   return resolveAgyCliCommand(configuredPath, env, platform, nodeExecutable, {
     ...options,
     skipPermissions: options.skipPermissions ?? legacyYolo,

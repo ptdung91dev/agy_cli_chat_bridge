@@ -128,6 +128,7 @@
             "default",
             "accept-edits",
             "auto",
+            "turbo",
             "plan"
           ],
           "description": "Default agy CLI approval mode for new sessions."

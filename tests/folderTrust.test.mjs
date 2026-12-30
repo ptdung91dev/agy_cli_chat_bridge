@@ -20,7 +20,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("folderTrust (agy CLI trustedWorkspaces)", () => {
-  it("antigravity-cli/settings.json の trustedWorkspaces を読み書きし、既存設定を保持すること", async () => {
+  it("reads and writes trustedWorkspaces in antigravity-cli/settings.json while preserving existing keys", async () => {
     const {
       normalizeTrustPath,
       getParentTrustPath,

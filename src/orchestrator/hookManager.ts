@@ -12,14 +12,63 @@ export function writeActivePolicyFile(workspaceRoot: string, policy: unknown): s
 }
 
 let atomicSeq = 0;
+const RETRYABLE_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
 
-/** Write JSON atomically using temp file + rename to survive crashes/reloads. */
+function sleepSyncMs(ms: number): void {
+  try {
+    Atomics.wait(sleepBuf, 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // fallback busy-wait if SharedArrayBuffer is unavailable
+    }
+  }
+}
+
+/**
+ * Write JSON atomically using temp file + rename to survive crashes/reloads.
+ * On Windows, Defender/indexers/file watchers can transiently lock target files
+ * and raise EPERM/EBUSY/EACCES on renameSync; retry briefly and fall back to a
+ * direct write so runs never abort due to transient file locks.
+ */
 export function writeJsonAtomic(filePath: string, data: unknown): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
+  const content = `${JSON.stringify(data, null, 2)}\n`;
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${++atomicSeq}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-  fs.renameSync(tmpPath, filePath);
+  fs.writeFileSync(tmpPath, content, "utf8");
+
+  const maxAttempts = 6;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      fs.renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (!code || !RETRYABLE_FS_CODES.has(code)) {
+        try {
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+        throw err;
+      }
+      if (attempt < maxAttempts - 1) {
+        sleepSyncMs(25 * (attempt + 1));
+      }
+    }
+  }
+
+  try {
+    fs.writeFileSync(filePath, content, "utf8");
+  } finally {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // ignore cleanup failure
+    }
+  }
 }
 
 /** Read JSON file safely, returning fallback if missing. */

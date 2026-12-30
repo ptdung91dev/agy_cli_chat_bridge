@@ -168,6 +168,15 @@ const REVIEW_JSON_SCHEMA: Record<string, unknown> = {
   required: ["findings"],
 };
 
+const TERMINAL_OR_PAUSED_STAGES = new Set<RunStage>([
+  "COMPLETED",
+  "STOPPED",
+  "FAILED",
+  "WAITING_USER",
+  "PAUSED_RESOURCE",
+  "PAUSED_QUOTA",
+]);
+
 const ACCEPTANCE_JSON_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
@@ -188,6 +197,7 @@ export interface DagSchedulerCallbacks {
   getUserDirtyPaths?: () => Set<string>;
   getLocale?: () => UiLocale;
   getPermissionPolicy?: () => PermissionPolicy;
+  isTurboMode?: () => boolean;
 }
 
 export interface DagSchedulerOptions {
@@ -288,8 +298,32 @@ export class DagScheduler {
   private stopRequested = false;
   private isDriving = false;
   private lastProgressEmitAt = 0;
-  private readonly maxRunDurationMs = 25 * 60 * 1000;
-  private readonly maxRunTokens = 1_200_000;
+  private readonly maxRunDurationMs = 120 * 60 * 1000;
+  private readonly maxRunTokens = 5_000_000;
+  private activeSegmentStartedAt: number | null = null;
+  private sessionBaselineActiveMs = 0;
+  private sessionBaselineTokens = 0;
+
+  private isTurboMode(): boolean {
+    return Boolean(
+      this.options.callbacks?.isTurboMode?.() ||
+        this.options.callbacks?.getPermissionPolicy?.().turboNoQuestion
+    );
+  }
+
+  private getActiveElapsedMs(state: RunState): number {
+    const base = state.activeElapsedMs ?? 0;
+    const delta =
+      this.activeSegmentStartedAt !== null
+        ? Math.max(0, Date.now() - this.activeSegmentStartedAt)
+        : 0;
+    return base + delta;
+  }
+
+  private flushActiveElapsed(state: RunState, keepRunning: boolean): void {
+    state.activeElapsedMs = this.getActiveElapsedMs(state);
+    this.activeSegmentStartedAt = keepRunning ? Date.now() : null;
+  }
 
   private locale(): UiLocale {
     return this.options.callbacks?.getLocale?.() ?? "en";
@@ -396,6 +430,64 @@ export class DagScheduler {
     if (currentActivity !== undefined) {
       node.currentActivity = currentActivity;
     }
+    const stillRunning = state.agents?.some((a) => a.status === "running");
+    if (!stillRunning) {
+      state.activeWorker = undefined;
+    }
+  }
+
+  private failRunFromTask(
+    state: RunState,
+    tState: TaskRuntimeState,
+    message: string,
+    tokens?: number,
+    taskStatus: TaskRuntimeState["status"] = "failed"
+  ): false {
+    tState.status = taskStatus;
+    tState.lastError = message;
+    tState.finishedAt = new Date().toISOString();
+    this.finishAgent(state, tState.task.id, "failed", tokens, message);
+    state.lastError = message;
+    state.activeWorker = undefined;
+    state.phaseDetail = message.slice(0, 140);
+    this.recordMilestone(state, "error", message);
+    this.appendLedger(state.runId, `Task '${tState.task.id}' failed: ${message}`);
+    this.setStage(state, "FAILED");
+    return false;
+  }
+
+  private finalizeStoppedOrFailedIfActive(state: RunState): void {
+    if (TERMINAL_OR_PAUSED_STAGES.has(state.stage)) return;
+    const stopped = this.isStopped(state.runId);
+    const now = new Date().toISOString();
+    for (const a of state.agents || []) {
+      if (a.status === "running") {
+        a.status = stopped ? "stopped" : "failed";
+        a.pid = undefined;
+        a.finishedAt = now;
+      }
+    }
+    state.activeWorker = undefined;
+    if (!stopped && !state.lastError) {
+      const lastFailedTask = [...state.tasks]
+        .reverse()
+        .find((t) => (t.status === "failed" || t.status === "blocked") && t.lastError);
+      const lastFailedAgent = [...(state.agents || [])]
+        .reverse()
+        .find((a) => a.status === "failed" && a.currentActivity);
+      state.lastError =
+        lastFailedTask?.lastError ||
+        lastFailedAgent?.currentActivity ||
+        this.escCopy(
+          "Run stopped unexpectedly.",
+          "Lượt chạy dừng bất thường.",
+          "実行が予期せず停止しました。"
+        );
+    }
+    if (state.lastError) {
+      state.phaseDetail = state.lastError.slice(0, 140);
+    }
+    this.setStage(state, stopped ? "STOPPED" : "FAILED");
   }
 
   private attachAgentPid(state: RunState, id: string, pid: number): void {
@@ -594,6 +686,147 @@ export class DagScheduler {
     return this.activeState;
   }
 
+  isRunDriving(): boolean {
+    return this.isDriving;
+  }
+
+  /**
+   * Loads the latest unfinished run from disk on startup/reload.
+   * If its state was still marked active while no scheduler is driving, marks it STOPPED
+   * with a clear recovery message so the user can hit Continue immediately.
+   */
+  hydrateLatestUnfinishedRun(): RunState | null {
+    if (this.activeState) return this.activeState;
+    const recent = this.listRecentRuns(5);
+    const candidate = recent[0];
+    if (!candidate || candidate.stage === "COMPLETED") return null;
+    const state = readJsonSafe<RunState | null>(this.getStatePath(candidate.runId), null);
+    if (!state) return null;
+    if (!TERMINAL_OR_PAUSED_STAGES.has(state.stage)) {
+      const nowIso = new Date().toISOString();
+      for (const a of state.agents || []) {
+        if (a.status === "running") {
+          a.status = "stopped";
+          a.pid = undefined;
+          a.finishedAt = nowIso;
+        }
+      }
+      state.activeWorker = undefined;
+      state.stage = "STOPPED";
+      state.lastError = this.escCopy(
+        "Run was interrupted (sleep/reload/crash). Click Resume to audit progress and continue remaining work.",
+        "Lượt chạy bị gián đoạn (máy sleep/reload/lỗi). Bấm Làm tiếp để Tech Lead kiểm tra tiến độ và hoàn thành phần còn lại.",
+        "実行が中断されました（スリープ/リロード等）。再開すると進捗を確認して残りを続行します。"
+      );
+      state.phaseDetail = state.lastError.slice(0, 140);
+      this.recordMilestone(state, "warn", state.lastError);
+      state.updatedAt = nowIso;
+      writeJsonAtomic(this.getStatePath(state.runId), state);
+    }
+    this.activeState = state;
+    return state;
+  }
+
+  /**
+   * Coordinator audit & re-coordination before continuing an interrupted/failed run:
+   * verifies completed tasks still exist on disk, resets interrupted/failed tasks to pending,
+   * clears stale session IDs/errors/escalations, refreshes shared briefing, and logs a summary.
+   */
+  reconcileStateForContinue(state: RunState): { completedCount: number; requeuedIds: string[] } {
+    state.lastError = undefined;
+    state.activeWorker = undefined;
+    const stopFile = this.getStopFilePath(state.runId);
+    if (fs.existsSync(stopFile)) {
+      fs.rmSync(stopFile, { force: true });
+    }
+
+    for (const esc of state.escalations || []) {
+      if (!esc.resolved) {
+        esc.resolved = true;
+        if (!esc.resolution) {
+          esc.resolution = "Continued by user";
+        }
+      }
+    }
+
+    let completedCount = 0;
+    const requeuedIds: string[] = [];
+    const nowIso = new Date().toISOString();
+
+    for (const t of state.tasks) {
+      let wasRequeued = false;
+      if (t.status === "completed") {
+        const files = Array.isArray(t.changedFiles) ? t.changedFiles : [];
+        const stillExists =
+          files.length === 0 ||
+          files.some((rel) => fs.existsSync(path.join(this.options.workspaceRoot, rel)));
+        if (stillExists) {
+          completedCount++;
+          continue;
+        }
+        // Output files were deleted externally; re-run this task
+        t.status = "pending";
+        t.lastError = undefined;
+        t.attempts = 0;
+        t.conversationId = undefined;
+        requeuedIds.push(t.task.id);
+        wasRequeued = true;
+      } else if (
+        t.status === "running" ||
+        t.status === "failed" ||
+        t.status === "blocked" ||
+        t.status === "needs_coordinator" ||
+        t.status === "rolled_back"
+      ) {
+        if (t.status === "running") {
+          rollbackTask(this.options.workspaceRoot, state.runId, t.task.id);
+          this.appendLedger(state.runId, `Rolled back interrupted task '${t.task.id}' on continue.`);
+        }
+        t.status = "pending";
+        t.lastError = undefined;
+        t.attempts = 0;
+        t.conversationId = undefined;
+        requeuedIds.push(t.task.id);
+        wasRequeued = true;
+      }
+
+      if (wasRequeued) {
+        const ag = state.agents?.find((a) => a.id === t.task.id);
+        if (ag) {
+          ag.status = "pending";
+          ag.pid = undefined;
+          ag.finishedAt = undefined;
+          ag.currentActivity =
+            t.task.dependsOn.length > 0
+              ? undefined
+              : this.escCopy("Queued to continue", "Chờ làm tiếp", "再開待ち");
+        }
+      }
+    }
+
+    for (const a of state.agents || []) {
+      if (a.status === "running") {
+        a.status = "stopped";
+        a.pid = undefined;
+        a.finishedAt = nowIso;
+      }
+    }
+
+    if (state.reviewRound >= state.maxReviewRounds) {
+      state.maxReviewRounds = state.reviewRound + 1;
+    }
+
+    this.writeSharedBriefing(state);
+    const summary = this.escCopy(
+      `Continue audit: ${completedCount} task(s) verified done, ${requeuedIds.length} requeued${requeuedIds.length > 0 ? ` (${requeuedIds.join(", ")})` : ""}.`,
+      `Kiểm tra để làm tiếp: ${completedCount} việc đã xong, điều phối lại ${requeuedIds.length} việc${requeuedIds.length > 0 ? ` (${requeuedIds.join(", ")})` : ""}.`,
+      `再開確認: ${completedCount} タスク完了済、${requeuedIds.length} タスクを再実行キューへ登録${requeuedIds.length > 0 ? ` (${requeuedIds.join(", ")})` : ""}。`
+    );
+    this.recordMilestone(state, "stage", summary);
+    this.appendLedger(state.runId, summary);
+    return { completedCount, requeuedIds };
+  }
+
   getActiveLeasedPaths(): Array<{ taskId: string; paths: string[] }> {
     return this.leaseManager.getActiveLeases().map((l) => ({
       taskId: l.taskId,
@@ -624,27 +857,43 @@ export class DagScheduler {
 
   private checkCircuitBreakers(state: RunState): boolean {
     if (this.isStopped(state.runId)) return false;
-    const elapsedMs = Date.now() - Date.parse(state.createdAt);
-    if (Number.isFinite(elapsedMs) && elapsedMs > this.maxRunDurationMs) {
+    if (this.isTurboMode()) return true;
+    const sessionActiveMs = this.getActiveElapsedMs(state) - this.sessionBaselineActiveMs;
+    const sessionTokens = state.usage.totalTokens - this.sessionBaselineTokens;
+    const stopRunningAgents = () => {
+      const nowIso = new Date().toISOString();
+      for (const a of state.agents || []) {
+        if (a.status === "running") {
+          a.status = "stopped";
+          a.pid = undefined;
+          a.finishedAt = nowIso;
+        }
+      }
+      state.activeWorker = undefined;
+      this.flushActiveElapsed(state, false);
+    };
+    if (Number.isFinite(sessionActiveMs) && sessionActiveMs > this.maxRunDurationMs) {
       this.stopRequested = true;
+      stopRunningAgents();
       void this.runner.killAllForRun(state.runId);
       state.lastError = this.escCopy(
-        `Safety cap reached: run exceeded ${Math.round(this.maxRunDurationMs / 60000)} minutes.`,
-        `Đã tự dừng an toàn: lượt chạy vượt quá ${Math.round(this.maxRunDurationMs / 60000)} phút.`,
-        `安全上限により停止しました: 実行時間が ${Math.round(this.maxRunDurationMs / 60000)} 分を超えました。`
+        `Safety cap reached: active run exceeded ${Math.round(this.maxRunDurationMs / 60000)} minutes.`,
+        `Đã tự dừng an toàn: thời gian chạy thực tế vượt quá ${Math.round(this.maxRunDurationMs / 60000)} phút.`,
+        `安全上限により停止しました: 実稼働時間が ${Math.round(this.maxRunDurationMs / 60000)} 分を超えました。`
       );
       this.recordMilestone(state, "warn", state.lastError);
       this.setStage(state, "STOPPED");
       this.appendLedger(state.runId, `Circuit breaker (time cap): ${state.lastError}`);
       return false;
     }
-    if (state.usage.totalTokens > this.maxRunTokens) {
+    if (sessionTokens > this.maxRunTokens) {
       this.stopRequested = true;
+      stopRunningAgents();
       void this.runner.killAllForRun(state.runId);
       state.lastError = this.escCopy(
-        `Safety cap reached: token usage exceeded ${Math.round(this.maxRunTokens / 1000)}k tokens.`,
-        `Đã tự dừng an toàn: vượt giới hạn ${Math.round(this.maxRunTokens / 1000)}k token.`,
-        `安全上限により停止しました: トークン使用量が ${Math.round(this.maxRunTokens / 1000)}k を超えました。`
+        `Safety cap reached: session token usage exceeded ${Math.round(this.maxRunTokens / 1000)}k tokens.`,
+        `Đã tự dừng an toàn: lượt chạy này vượt giới hạn ${Math.round(this.maxRunTokens / 1000)}k token.`,
+        `安全上限により停止しました: 今回のトークン使用量が ${Math.round(this.maxRunTokens / 1000)}k を超えました。`
       );
       this.recordMilestone(state, "warn", state.lastError);
       this.setStage(state, "PAUSED_QUOTA");
@@ -663,7 +912,8 @@ export class DagScheduler {
     state.usage.cachedReadTokens += u.cachedReadTokens;
     state.usage.thoughtTokens += u.thoughtTokens;
     state.usage.totalTokens += u.totalTokens;
-    if (state.usage.totalTokens > this.maxRunTokens && !this.stopRequested) {
+    const sessionTokens = state.usage.totalTokens - this.sessionBaselineTokens;
+    if (!this.isTurboMode() && sessionTokens > this.maxRunTokens && !this.stopRequested) {
       this.checkCircuitBreakers(state);
     }
   }
@@ -754,19 +1004,8 @@ export class DagScheduler {
       throw new Error(`Run '${runId}' state.json was not found.`);
     }
     this.stopRequested = false;
-    state.lastError = undefined;
-    const stopFile = this.getStopFilePath(runId);
-    if (fs.existsSync(stopFile)) {
-      fs.rmSync(stopFile, { force: true });
-    }
-    // Roll back any task left in "running" state from a previous crash
-    for (const t of state.tasks) {
-      if (t.status === "running") {
-        rollbackTask(this.options.workspaceRoot, runId, t.task.id);
-        t.status = "pending";
-        this.appendLedger(runId, `Rolled back interrupted task '${t.task.id}' on resume.`);
-      }
-    }
+    this.leaseManager.releaseAllForRun(runId);
+    this.reconcileStateForContinue(state);
     this.saveState(state);
     ensureHarnessHookInstalled(this.options.workspaceRoot, this.options.extensionRoot);
     return this.driveRun(state);
@@ -894,6 +1133,9 @@ export class DagScheduler {
     const workerModel = this.options.workerModel || "gemini-helium-high";
     const reviewerModel = this.options.reviewerModel || "gemini-4-neon-medium";
     this.isDriving = true;
+    this.sessionBaselineActiveMs = state.activeElapsedMs ?? 0;
+    this.sessionBaselineTokens = state.usage.totalTokens;
+    this.activeSegmentStartedAt = Date.now();
 
     try {
       // G1: Grounded Research & Executable Spec (Step 0)
@@ -952,6 +1194,8 @@ export class DagScheduler {
       this.appendLedger(state.runId, `Run failed: ${state.lastError}`);
       return state;
     } finally {
+      this.flushActiveElapsed(state, false);
+      this.finalizeStoppedOrFailedIfActive(state);
       this.isDriving = false;
       this.leaseManager.releaseAllForRun(state.runId);
     }
@@ -1076,13 +1320,19 @@ export class DagScheduler {
       }
 
       if (res.quotaExceeded) {
+        const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
         this.finishAgent(state, specTaskId, "stopped", res.usage.totalTokens, this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限"));
+        state.activeWorker = undefined;
+        state.lastError = msg;
         this.setStage(state, "PAUSED_QUOTA");
         return false;
       }
       if (!res.structuredOutput) {
         feedback = `Invalid JSON output: ${res.error || "empty"}`;
         this.finishAgent(state, specTaskId, "failed", res.usage.totalTokens, feedback);
+        if (state.agents) {
+          state.agents = state.agents.filter((a) => !(a.id === `spec-skeptic-r${round}` && a.status === "pending"));
+        }
         this.recordActivity(state, specTaskId, "error", feedback, "error", true);
         continue;
       }
@@ -1095,6 +1345,9 @@ export class DagScheduler {
       if (issues.length > 0) {
         feedback = issues.map((i) => `- [${i.code}] ${i.message}`).join("\n");
         this.finishAgent(state, specTaskId, "failed", res.usage.totalTokens, this.escCopy(`${issues.length} issue(s)`, `${issues.length} điểm cần sửa`, `要修正 ${issues.length} 件`));
+        if (state.agents) {
+          state.agents = state.agents.filter((a) => !(a.id === `spec-skeptic-r${round}` && a.status === "pending"));
+        }
         this.appendLedger(state.runId, `Spec round ${round} validator issues: ${issues.length}`);
         this.recordActivity(state, specTaskId, "info", `Spec validator found ${issues.length} issue(s), retrying...`, "done", true);
         continue;
@@ -1146,7 +1399,10 @@ export class DagScheduler {
           return false;
         }
         if (skepticRes.quotaExceeded) {
+          const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
           this.finishAgent(state, skepticId, "stopped", skepticRes.usage.totalTokens, this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限"));
+          state.activeWorker = undefined;
+          state.lastError = msg;
           this.setStage(state, "PAUSED_QUOTA");
           return false;
         }
@@ -1178,10 +1434,10 @@ export class DagScheduler {
       const doFirst = this.options.callbacks?.getPermissionPolicy?.().doFirstAskLess !== false;
       const highRiskAssumptions = spec.assumptions.filter((a) => a.risk === "high" && !a.confirmedByUser);
       if (spec.openQuestions.length > 0 || highRiskAssumptions.length > 0) {
-        if (doFirst) {
+        if (doFirst || this.isTurboMode()) {
           this.appendLedger(
             state.runId,
-            `Auto-proceeded (doFirstAskLess=true) with assumptions: ${[
+            `Auto-proceeded (${this.isTurboMode() ? "turbo=true" : "doFirstAskLess=true"}) with assumptions: ${[
               ...spec.openQuestions,
               ...highRiskAssumptions.map((a) => a.text),
             ].join(" | ")}`
@@ -1303,7 +1559,10 @@ export class DagScheduler {
       }
 
       if (res.quotaExceeded) {
+        const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
         this.finishAgent(state, "planner", "stopped", res.usage.totalTokens, this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限"));
+        state.activeWorker = undefined;
+        state.lastError = msg;
         this.setStage(state, "PAUSED_QUOTA");
         return false;
       }
@@ -1413,12 +1672,26 @@ export class DagScheduler {
         return false;
       }
 
+      const allowWorkspaceFiles =
+        this.options.callbacks?.getPermissionPolicy?.().allowWorkspaceFiles !== false;
+      const effectiveWaveOwnedPaths =
+        waveTasks.length === 1 && allowWorkspaceFiles ? ["**"] : waveOwnedPaths;
+
       // Run tasks in batches limited by allowedConcurrency
       for (let i = 0; i < waveTasks.length; i += allowedConcurrency) {
         if (this.isStopped(state.runId)) return false;
         const batch = waveTasks.slice(i, i + allowedConcurrency);
+        const isSoloWorkspaceTask = batch.length === 1 && allowWorkspaceFiles;
         const results = await Promise.all(
-          batch.map((tState) => this.executeSingleTask(state, tState, waveOwnedPaths, defaultWorkerModel))
+          batch.map((tState) =>
+            this.executeSingleTask(
+              state,
+              tState,
+              isSoloWorkspaceTask ? ["**"] : waveOwnedPaths,
+              defaultWorkerModel,
+              isSoloWorkspaceTask
+            )
+          )
         );
         if (results.some((ok) => !ok)) {
           return false;
@@ -1428,21 +1701,30 @@ export class DagScheduler {
       // Tier 2 Wave Barrier audit (E16)
       const waveAfter = captureWorkspaceManifest(this.options.workspaceRoot);
       const userDirty = this.options.callbacks?.getUserDirtyPaths?.() ?? new Set<string>();
-      const waveAudit = auditWaveDelta(waveBefore, waveAfter, waveOwnedPaths, userDirty);
+      const waveAudit = auditWaveDelta(waveBefore, waveAfter, effectiveWaveOwnedPaths, userDirty);
       if (waveAudit.violations.length > 0) {
+        const msg = `${this.escCopy("Out-of-scope files", "File ngoài phạm vi", "範囲外ファイル")}: ${waveAudit.violations.join(", ")}`;
         this.appendLedger(state.runId, `Wave ${waveIdx} scope violation: ${waveAudit.violations.join(", ")}`);
+        if (this.isTurboMode()) {
+          this.appendLedger(state.runId, `Turbo mode: continuing past wave scope warning (${waveAudit.violations.join(", ")}).`);
+          state.touchedFiles = Array.from(new Set([...state.touchedFiles, ...waveAudit.changed]));
+          this.saveState(state);
+          continue;
+        }
         state.escalations.push({
           id: `esc-wave-${Date.now()}`,
           runId: state.runId,
           kind: "rule_violation",
           title: this.escCopy("Scope audit detected out-of-scope edits", "Phát hiện sửa file ngoài phạm vi", "範囲外の変更が検出されました"),
-          message: `${this.escCopy("Out-of-scope files", "File ngoài phạm vi", "範囲外ファイル")}: ${waveAudit.violations.join(", ")}`,
+          message: msg,
           options: [
             this.escCopy("Continue", "Tiếp tục", "確認して続行"),
             this.escCopy("Abort", "Hủy", "中止"),
           ],
           createdAt: new Date().toISOString(),
         });
+        state.activeWorker = undefined;
+        state.lastError = msg;
         this.setStage(state, "WAITING_USER");
         return false;
       }
@@ -1457,7 +1739,8 @@ export class DagScheduler {
     state: RunState,
     tState: TaskRuntimeState,
     activeWaveOwnedPaths: string[],
-    defaultWorkerModel: string
+    defaultWorkerModel: string,
+    workspaceWide: boolean = false
   ): Promise<boolean> {
     const { task } = tState;
     const normOwned = new Set(
@@ -1467,22 +1750,36 @@ export class DagScheduler {
     const sanitizedForbidden = (task.forbiddenPaths || []).filter(
       (p) => !normOwned.has(p.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase())
     );
+    const leaseOwnedPaths = workspaceWide ? ["**"] : task.ownedPaths;
+    const leaseForbiddenPaths = workspaceWide ? [] : sanitizedForbidden;
     const acquired = this.leaseManager.acquire({
       runId: state.runId,
       taskId: task.id,
-      ownedPaths: task.ownedPaths,
-      forbiddenPaths: sanitizedForbidden,
+      ownedPaths: leaseOwnedPaths,
+      forbiddenPaths: leaseForbiddenPaths,
       allowedCommandPrefixes: task.allowedCommandPrefixes,
     });
     if (!acquired) {
-      tState.status = "blocked";
-      tState.lastError = "Failed to acquire canonical path lease.";
-      this.saveState(state);
-      return false;
+      return this.failRunFromTask(
+        state,
+        tState,
+        this.escCopy(
+          `Task '${task.id}' failed to acquire canonical path lease.`,
+          `Tác vụ '${task.id}' không thể khóa phạm vi file cần sửa.`,
+          `タスク '${task.id}' のパスロックを取得できませんでした。`
+        ),
+        0,
+        "blocked"
+      );
     }
 
     const beforeManifest = captureWorkspaceManifest(this.options.workspaceRoot);
-    capturePreImage(this.options.workspaceRoot, state.runId, task.id, task.ownedPaths);
+    const preImagePaths = task.ownedPaths.filter((p) => p !== "**");
+    const effectivePreImagePaths =
+      preImagePaths.length > 0 ? preImagePaths : state.touchedFiles.filter((p) => p !== "**");
+    if (effectivePreImagePaths.length > 0) {
+      capturePreImage(this.options.workspaceRoot, state.runId, task.id, effectivePreImagePaths);
+    }
     tState.status = "running";
     tState.attempts += 1;
     tState.startedAt = new Date().toISOString();
@@ -1501,15 +1798,22 @@ export class DagScheduler {
               .map((e) => `- ${e.title}: chosen="${e.resolution || "approved"}"`)
               .join("\n")}\nProceed without re-escalating the same item.`
           : "";
+      const scopeLine = workspaceWide
+        ? `Workspace scope: Full workspace allowed (running solo, no parallel worker conflicts; you may create/edit any non-secret file inside the workspace, including binary assets via shell/node). Preferred focus: ${task.ownedPaths.join(", ")}.`
+        : `Owned paths (ONLY edit here): ${task.ownedPaths.join(", ")}`;
       const prompt = [
         `Follow worker-execute skill. Task ID: ${task.id} (${task.title})`,
         `Shared briefing (read first to reuse prior research & avoid re-scanning): ${this.getBriefingPath(state.runId)}`,
-        `Owned paths (ONLY edit here): ${task.ownedPaths.join(", ")}`,
-        `Forbidden paths: ${task.forbiddenPaths.join(", ") || "(none)"}`,
+        scopeLine,
+        `Forbidden paths: ${workspaceWide ? "(none inside workspace, except secrets)" : task.forbiddenPaths.join(", ") || "(none)"}`,
         task.doneCheck ? `Scoped check: ${task.doneCheck}` : "",
         `\nBrief:\n${task.brief}`,
         resolutionNote,
-        `\n${this.activeRulesBlock()}\n${this.craftsmanshipRulesBlock()}\nIf blocked by a safety rule, do NOT retry: return status NEEDS_COORDINATOR with a concise user-friendly escalation.\nIf a shell doneCheck fails due to quoting/PowerShell syntax, try at most 2 simple alternatives (e.g. Test-Path / read_file / npm test) and finish. Never loop retrying inline node -e commands.`,
+        `\n${this.activeRulesBlock()}\n${this.craftsmanshipRulesBlock()}\n${
+          this.isTurboMode()
+            ? "Turbo/No-question mode is active: do NOT pause or return NEEDS_COORDINATOR for routine choices; pick the best approach and finish the task."
+            : "If blocked by a safety rule, do NOT retry: return status NEEDS_COORDINATOR with a concise user-friendly escalation."
+        }\nIf a shell doneCheck fails due to quoting/PowerShell syntax, try at most 2 simple alternatives (e.g. Test-Path / read_file / npm test) and finish. Never loop retrying inline node -e commands.`,
       ].join("\n");
 
       this.upsertAgent(state, {
@@ -1555,6 +1859,7 @@ export class DagScheduler {
       if (res.quotaExceeded) {
         rollbackTask(this.options.workspaceRoot, state.runId, task.id);
         tState.status = "pending";
+        const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
         this.finishAgent(
           state,
           task.id,
@@ -1562,6 +1867,8 @@ export class DagScheduler {
           res.usage.totalTokens,
           this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限")
         );
+        state.activeWorker = undefined;
+        state.lastError = msg;
         this.setStage(state, "PAUSED_QUOTA");
         return false;
       }
@@ -1572,14 +1879,48 @@ export class DagScheduler {
       const audit = auditUnleasedPaths(beforeManifest, afterManifest, activeWaveOwnedPaths, userDirty);
       if (audit.violations.length > 0) {
         rollbackTask(this.options.workspaceRoot, state.runId, task.id);
-        tState.status = "failed";
-        tState.lastError = `Unleased path modified: ${audit.violations.join(", ")}`;
-        this.finishAgent(state, task.id, "failed", res.usage.totalTokens, "Unleased path modified");
-        this.saveState(state);
-        return false;
+        return this.failRunFromTask(
+          state,
+          tState,
+          this.escCopy(
+            `Task '${task.id}' modified out-of-scope file(s): ${audit.violations.join(", ")}`,
+            `Tác vụ '${task.id}' đã sửa file ngoài phạm vi cho phép: ${audit.violations.join(", ")}`,
+            `タスク '${task.id}' が許可範囲外のファイルを変更しました: ${audit.violations.join(", ")}`
+          ),
+          res.usage.totalTokens
+        );
       }
 
       if (res.report?.status === "NEEDS_COORDINATOR") {
+        if (this.isTurboMode() && tState.attempts < 2) {
+          const autoReason = res.report.escalation?.reason || res.report.summary || "Auto-approved";
+          state.escalations.push({
+            id: `esc-${task.id}-${Date.now()}`,
+            runId: state.runId,
+            taskId: task.id,
+            kind: "rule_violation",
+            title: this.escCopy(
+              `Auto-approved '${task.id}' (Turbo mode)`,
+              `Tự động duyệt '${task.id}' (Chế độ Turbo)`,
+              `'${task.id}' を自動承認 (Turbo モード)`
+            ),
+            message: autoReason,
+            options: [],
+            createdAt: new Date().toISOString(),
+            resolved: true,
+            resolution: "Auto-approved (Turbo mode)",
+          });
+          this.appendLedger(state.runId, `Turbo mode auto-approved escalation on '${task.id}': ${autoReason}`);
+          clearInterval(leaseHeartbeat);
+          this.leaseManager.release(state.runId, task.id);
+          return await this.executeSingleTask(
+            state,
+            tState,
+            activeWaveOwnedPaths,
+            defaultWorkerModel,
+            workspaceWide
+          );
+        }
         tState.status = "needs_coordinator";
         tState.lastError = res.report.escalation?.reason || res.report.summary;
         this.finishAgent(
@@ -1602,17 +1943,27 @@ export class DagScheduler {
           ],
           createdAt: new Date().toISOString(),
         });
+        state.activeWorker = undefined;
         this.setStage(state, "WAITING_USER");
         return false;
       }
 
       if (!res.report || res.report.status === "BLOCKED" || res.exitCode !== 0) {
         rollbackTask(this.options.workspaceRoot, state.runId, task.id);
-        tState.status = "failed";
-        tState.lastError = res.error || res.report?.summary || "Worker failed.";
-        this.finishAgent(state, task.id, "failed", res.usage.totalTokens, tState.lastError.slice(0, 100));
-        this.saveState(state);
-        return false;
+        const rawErr =
+          res.error ||
+          res.report?.summary ||
+          this.escCopy(
+            "Worker failed without a valid report.",
+            "Worker dừng đột ngột hoặc không trả về kết quả hợp lệ.",
+            "ワーカーが失敗しました。"
+          );
+        return this.failRunFromTask(
+          state,
+          tState,
+          `${task.id}: ${rawErr}`,
+          res.usage.totalTokens
+        );
       }
 
       tState.status = "completed";
@@ -1720,6 +2071,7 @@ export class DagScheduler {
       }
 
       if (rev.quotaExceeded) {
+        const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
         this.finishAgent(
           state,
           revId,
@@ -1727,6 +2079,8 @@ export class DagScheduler {
           rev.usage.totalTokens,
           this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限")
         );
+        state.activeWorker = undefined;
+        state.lastError = msg;
         this.setStage(state, "PAUSED_QUOTA");
         return false;
       }
@@ -1822,7 +2176,9 @@ export class DagScheduler {
         rev.usage.totalTokens,
         this.escCopy(`${blocking.length} issue(s) to fix`, `${blocking.length} điểm cần sửa`, `要修正 ${blocking.length} 件`)
       );
-      // Auto-fix round scoped strictly to touched files
+      // Auto-fix round: allow full workspace when workspace writes are enabled (running solo)
+      const allowWorkspaceFiles =
+        this.options.callbacks?.getPermissionPolicy?.().allowWorkspaceFiles !== false;
       const fixTask: TaskRuntimeState = {
         task: {
           id: `fix-r${round}`,
@@ -1830,7 +2186,7 @@ export class DagScheduler {
           role: "fix",
           requirementIds: state.spec?.requirements.map((r) => r.id) || [],
           dependsOn: [],
-          ownedPaths: state.touchedFiles,
+          ownedPaths: allowWorkspaceFiles ? ["**"] : state.touchedFiles,
           forbiddenPaths: [],
           brief: [
             "Fix ONLY these blocking findings and failing checks:",
@@ -1845,8 +2201,18 @@ export class DagScheduler {
         tokensUsed: 0,
       };
       state.tasks.push(fixTask);
-      const fixed = await this.executeSingleTask(state, fixTask, fixTask.task.ownedPaths, workerModel);
+      const fixed = await this.executeSingleTask(
+        state,
+        fixTask,
+        fixTask.task.ownedPaths,
+        workerModel,
+        allowWorkspaceFiles
+      );
       if (!fixed) return false;
+      if (fixTask.changedFiles.length > 0) {
+        state.touchedFiles = Array.from(new Set([...state.touchedFiles, ...fixTask.changedFiles]));
+        this.saveState(state);
+      }
       if (blocking.length === 0 && fixTask.changedFiles.length === 0) {
         this.appendLedger(state.runId, `Review loop stopped early at round ${round}: 0 blocking issues and 0 files changed by fixer.`);
         return true;
@@ -1908,6 +2274,7 @@ export class DagScheduler {
       return false;
     }
     if (res.quotaExceeded) {
+      const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
       this.finishAgent(
         state,
         "final-acceptor",
@@ -1915,6 +2282,8 @@ export class DagScheduler {
         res.usage.totalTokens,
         this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限")
       );
+      state.activeWorker = undefined;
+      state.lastError = msg;
       this.setStage(state, "PAUSED_QUOTA");
       return false;
     }

@@ -20,7 +20,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("projectFingerprint & skillBootstrap", () => {
-  it("Next.js と WinUI プロジェクトを 0 トークンで正確に識別すること", async () => {
+  it("identifies Next.js and WinUI projects accurately with zero tokens", async () => {
     const { fingerprintProject } = await loadBundledModule(
       "src/orchestrator/projectFingerprint.ts"
     );
@@ -57,7 +57,7 @@ describe("projectFingerprint & skillBootstrap", () => {
     }
   });
 
-  it("ユーザー作成スキルを上書きせず proposed を出力し、壊れた参照を検出し、履歴からロールバックできること", async () => {
+  it("outputs proposed skills without overwriting user skills, detects broken refs, and supports rollback", async () => {
     const { fingerprintProject } = await loadBundledModule("src/orchestrator/projectFingerprint.ts");
     const {
       bootstrapDefaultStackSkills,

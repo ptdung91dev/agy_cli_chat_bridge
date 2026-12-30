@@ -11,6 +11,10 @@ const DEFAULT_IGNORE_DIRS = new Set([
   ".vscode-test",
   "__pycache__",
   ".next",
+  ".turbo",
+  ".cache",
+  "coverage",
+  "out",
   "bin",
   "obj",
 ]);
@@ -89,6 +93,7 @@ export function captureWorkspaceManifest(
       if (entry.isDirectory()) {
         walk(full);
       } else if (entry.isFile()) {
+        if (entry.name.endsWith(".tsbuildinfo")) continue;
         const rel = normalizePosix(path.relative(workspaceRoot, full));
         try {
           manifest[rel] = hashFile(full);

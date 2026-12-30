@@ -20,7 +20,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("resourceGovernor (Green / Yellow / Red zones & safe pruning)", () => {
-  it("Cドライブ容量・RAM・キャッシュ・クォータの各境界で正しく maxWorkers を計算すること", async () => {
+  it("calculates maxWorkers accurately across C: disk, RAM, cache, and quota thresholds", async () => {
     const { evaluateResourceGovernor } = await loadBundledModule(
       "src/orchestrator/resourceGovernor.ts"
     );
@@ -62,7 +62,7 @@ describe("resourceGovernor (Green / Yellow / Red zones & safe pruning)", () => {
     assert.equal(redQuota.maxWorkers, 0);
   });
 
-  it("pruneOldRuns が完了済み run のみ削除し、進行中 run を保持すること", async () => {
+  it("pruneOldRuns deletes only completed runs and keeps active runs", async () => {
     const { pruneOldRuns } = await loadBundledModule("src/orchestrator/resourceGovernor.ts");
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-prune-"));
     try {

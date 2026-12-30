@@ -48,7 +48,7 @@ function makeWorkspace() {
 }
 
 describe("agy-harness-guard (PreToolUse & PreInvocation)", () => {
-  it("no-op (allow) khi ở ngoài Harness run hoặc runner PID không còn sống", () => {
+  it("no-ops (allows) when outside a Harness run or when runner PID is no longer alive", () => {
     const ws = makeWorkspace();
     try {
       const out = runGuard({
@@ -77,7 +77,7 @@ describe("agy-harness-guard (PreToolUse & PreInvocation)", () => {
     }
   });
 
-  it("cho phép ghi trong ownedPaths và chặn ghi ngoài ownedPaths theo env", () => {
+  it("allows writes inside ownedPaths and blocks writes outside ownedPaths via env", () => {
     const ws = makeWorkspace();
     try {
       const ok = runGuard(
@@ -105,7 +105,7 @@ describe("agy-harness-guard (PreToolUse & PreInvocation)", () => {
     }
   });
 
-  it("chặn ghi ngoài ownedPaths đối với subagent tra theo conversationId/rootConversationId", () => {
+  it("blocks writes outside ownedPaths for subagents looked up by conversationId/rootConversationId", () => {
     const ws = makeWorkspace();
     try {
       const blocked = runGuard({
@@ -122,7 +122,7 @@ describe("agy-harness-guard (PreToolUse & PreInvocation)", () => {
     }
   });
 
-  it("chặn Prisma, SQL phá hoại, ghi lén qua shell và lệnh ngoài allowlist; cho phép lệnh hợp lệ", () => {
+  it("blocks mutating Prisma/SQL, shell writes, and disallowed commands while allowing safe commands", () => {
     const ws = makeWorkspace();
     const env = { AGY_HARNESS_RUN: "run-1", AGY_HARNESS_TASK: "task-ui" };
     try {
@@ -156,7 +156,7 @@ describe("agy-harness-guard (PreToolUse & PreInvocation)", () => {
     }
   });
 
-  it("dừng ngay khi có cờ STOP và fail-safe deny khi stdin JSON lỗi trong run active", () => {
+  it("stops immediately when STOP flag exists and fail-safe denies invalid stdin JSON in active run", () => {
     const ws = makeWorkspace();
     const env = { AGY_HARNESS_RUN: "run-1", AGY_HARNESS_TASK: "task-ui" };
     try {
@@ -179,7 +179,7 @@ describe("agy-harness-guard (PreToolUse & PreInvocation)", () => {
     }
   });
 
-  it("cho phép lệnh đọc an toàn, arrow function trong node -e, và lệnh nối bằng ';', vẫn chặn ghi file inline", () => {
+  it("allows safe read commands, arrow functions in node -e, and ';' chains while blocking inline writes", () => {
     const ws = makeWorkspace();
     const env = { AGY_HARNESS_RUN: "run-1", AGY_HARNESS_TASK: "task-ui" };
     try {
@@ -238,7 +238,7 @@ describe("agy-harness-guard (PreToolUse & PreInvocation)", () => {
     }
   });
 
-  it("chặn tab Chat sửa file đang bị Team AI khóa (CHAT_TEAM_CONFLICT), cho phép sửa file khác", () => {
+  it("blocks Chat tab from editing files locked by Team AI (CHAT_TEAM_CONFLICT) while allowing others", () => {
     const ws = makeWorkspace();
     try {
       const blocked = runGuard({
@@ -257,6 +257,89 @@ describe("agy-harness-guard (PreToolUse & PreInvocation)", () => {
         toolCall: { name: "edit_file", args: { Path: path.join(ws, "README.md") } },
       });
       assert.deepEqual(allowed, {});
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("allows shell/node asset writes and new workspace files for solo workspace-wide leases while keeping secret/outside/DB guards", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-guard-solo-"));
+    const env = { AGY_HARNESS_RUN: "run-solo", AGY_HARNESS_TASK: "fix-r1" };
+    try {
+      fs.mkdirSync(path.join(ws, ".agy-run", "run-solo"), { recursive: true });
+      fs.writeFileSync(
+        path.join(ws, ".agy-run", "active-policy.json"),
+        JSON.stringify({
+          allowWorkspaceFiles: true,
+          allowOutsideWorkspaceFiles: false,
+          dbAccessMode: "readonly",
+        }),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(ws, ".agy-run", "active-leases.json"),
+        JSON.stringify({
+          runnerPid: process.pid,
+          leases: [
+            {
+              runId: "run-solo",
+              taskId: "fix-r1",
+              ownedPaths: ["**"],
+              forbiddenPaths: [],
+            },
+          ],
+        }),
+        "utf8"
+      );
+
+      assert.deepEqual(
+        runGuard({
+          hookEventName: "PreToolUse",
+          cwd: ws,
+          toolCall: { name: "run_command", args: { CommandLine: "New-Item -ItemType Directory -Force public/fonts; Invoke-WebRequest -Uri https://example.com/font.ttf -OutFile public/fonts/font.ttf" } },
+        }, env),
+        {}
+      );
+      assert.deepEqual(
+        runGuard({
+          hookEventName: "PreToolUse",
+          cwd: ws,
+          toolCall: { name: "run_command", args: { CommandLine: 'node -e "require(\'fs\').writeFileSync(\'public/fonts/a.ttf\', Buffer.from([1,2,3]))"' } },
+        }, env),
+        {}
+      );
+      assert.deepEqual(
+        runGuard({
+          hookEventName: "PreToolUse",
+          cwd: ws,
+          toolCall: { name: "write_file", args: { Path: path.join(ws, "public", "fonts", "README.txt") } },
+        }, env),
+        {}
+      );
+      assert.equal(
+        runGuard({
+          hookEventName: "PreToolUse",
+          cwd: ws,
+          toolCall: { name: "write_file", args: { Path: path.join(ws, ".env") } },
+        }, env).decision,
+        "deny"
+      );
+      assert.equal(
+        runGuard({
+          hookEventName: "PreToolUse",
+          cwd: ws,
+          toolCall: { name: "write_file", args: { Path: path.resolve(ws, "..", "outside.txt") } },
+        }, env).decision,
+        "deny"
+      );
+      assert.equal(
+        runGuard({
+          hookEventName: "PreToolUse",
+          cwd: ws,
+          toolCall: { name: "run_command", args: { CommandLine: "npx prisma db push" } },
+        }, env).decision,
+        "deny"
+      );
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }

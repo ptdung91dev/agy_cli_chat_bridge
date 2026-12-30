@@ -19,7 +19,7 @@ async function loadProcessTreeModule() {
 }
 
 describe("processTree", () => {
-  it("Windows JSON 出力と POSIX ps 出力を正しくパースして子孫ツリーを構築できること", async () => {
+  it("parses Windows JSON and POSIX ps outputs to build descendant process trees", async () => {
     const {
       parseWindowsProcessListJson,
       parsePosixPsOutput,
@@ -75,7 +75,7 @@ describe("processTree", () => {
     );
   });
 
-  it("validateChildProcessKillTarget が正当なツールプロセスのみ許可し親 ACP・MCP・無関係 PID を拒否すること", async () => {
+  it("validateChildProcessKillTarget allows only tool processes and rejects parent ACP, MCP, and unrelated PIDs", async () => {
     const { validateChildProcessKillTarget } = await loadProcessTreeModule();
     const descendants = [
       { pid: 200, parentPid: 100, name: "node.exe", commandLine: "mcp-server.js", depth: 1 },
@@ -107,7 +107,7 @@ describe("processTree", () => {
     assert.equal(denyInvalid.reasonCode, "invalid_pid");
   });
 
-  it("2つの子プロセスのうち片方だけを独立終了しても親および別の子プロセスが生存すること", async () => {
+  it("killing one of two child processes keeps the parent and the other child alive", async () => {
     const { listDescendantProcesses, killProcessTree } = await loadProcessTreeModule();
 
     const parentScript = `
@@ -152,7 +152,7 @@ describe("processTree", () => {
     }
   });
 
-  it("実際に起動した親プロセス配下の子・孫プロセスを検知してツリーごと終了できること", async () => {
+  it("detects and terminates a spawned parent process tree including children and grandchildren", async () => {
     const { listDescendantProcesses, killProcessTree } = await loadProcessTreeModule();
 
     // 子プロセスがさらに孫プロセスを起動したまま待機するスクリプト

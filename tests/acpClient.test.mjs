@@ -19,7 +19,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("GeminiAcpClient", () => {
-  it("initialize・prompt応答・sessionUpdate・cancel通知・permissionRequestを処理できること", async () => {
+  it("handles initialize, prompt response, sessionUpdate, cancel notification, and permissionRequest", async () => {
     const { GeminiAcpClient } = await loadBundledModule("src/acp/acpClient.ts");
 
     // Node 子プロセスによるインラインモック ACP エージェント
@@ -126,7 +126,7 @@ describe("GeminiAcpClient", () => {
     client.dispose();
   });
 
-  it("子プロセスが予期せず終了した場合に待機中リクエストをすべて reject すること", async () => {
+  it("rejects all pending requests when the child process exits unexpectedly", async () => {
     const { GeminiAcpClient } = await loadBundledModule("src/acp/acpClient.ts");
     const client = new GeminiAcpClient({
       command: process.execPath,
@@ -139,7 +139,7 @@ describe("GeminiAcpClient", () => {
     client.dispose();
   });
 
-  it("[MODE_UPDATE] チャンクを正しく判別し通常本文と誤認しないこと", async () => {
+  it("distinguishes [MODE_UPDATE] chunks from normal response text", async () => {
     const { parseModeUpdateChunk } = await loadBundledModule("src/acp/acpClient.ts");
     assert.equal(parseModeUpdateChunk("[MODE_UPDATE] yolo"), "yolo");
     assert.equal(parseModeUpdateChunk("[MODE_UPDATE] autoEdit"), "autoEdit");
@@ -148,7 +148,7 @@ describe("GeminiAcpClient", () => {
     assert.equal(parseModeUpdateChunk("通常の回答テキスト"), null);
   });
 
-  it("forceKillTree により配下の子プロセスを含めて強制終了し待機中プロンプトを reject すること", async () => {
+  it("forceKillTree terminates the child process tree and rejects pending prompts", async () => {
     const { GeminiAcpClient } = await loadBundledModule("src/acp/acpClient.ts");
     const agentScript = `
       const { spawn } = require("child_process");
@@ -191,7 +191,7 @@ describe("GeminiAcpClient", () => {
     assert.throws(() => process.kill(subPid, 0));
   });
 
-  it("loadSession 応答に sessionId が欠落していても引数 ID を補完し、不正な ID を拒否すること", async () => {
+  it("loadSession falls back to the argument ID when sessionId is missing and rejects invalid IDs", async () => {
     const { GeminiAcpClient } = await loadBundledModule("src/acp/acpClient.ts");
 
     const mockAgentScript = `

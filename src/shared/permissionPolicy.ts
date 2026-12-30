@@ -15,6 +15,8 @@ export interface PermissionPolicy {
   dbAccessMode: DbAccessMode;
   /** Non-tech friendly mode: pick the best approach for the project and execute directly without asking A-or-B technical questions. */
   doFirstAskLess?: boolean;
+  /** Turbo / YOLO mode: auto-approve all tools, commands, and Team AI steps without pausing for confirmation. */
+  turboNoQuestion?: boolean;
 }
 
 export const DEFAULT_PERMISSION_POLICY: PermissionPolicy = {
@@ -22,6 +24,7 @@ export const DEFAULT_PERMISSION_POLICY: PermissionPolicy = {
   allowOutsideWorkspaceFiles: false,
   dbAccessMode: "readonly",
   doFirstAskLess: true,
+  turboNoQuestion: false,
 };
 
 export function normalizePermissionPolicy(raw: Partial<PermissionPolicy> | undefined): PermissionPolicy {
@@ -39,6 +42,10 @@ export function normalizePermissionPolicy(raw: Partial<PermissionPolicy> | undef
       typeof raw?.doFirstAskLess === "boolean"
         ? raw.doFirstAskLess
         : DEFAULT_PERMISSION_POLICY.doFirstAskLess,
+    turboNoQuestion:
+      typeof raw?.turboNoQuestion === "boolean"
+        ? raw.turboNoQuestion
+        : DEFAULT_PERMISSION_POLICY.turboNoQuestion,
   };
 }
 
@@ -95,6 +102,11 @@ export function buildPermissionRuleLines(
         "*** Chủ động làm trước, ít hỏi: Khi yêu cầu tạo/sửa/cải tiến, tự khảo sát dự án, chọn 1 phương án tốt nhất phù hợp nhất và làm thẳng luôn, KHÔNG hỏi kiểu 'Bạn muốn A hay B?'. Chỉ dừng hỏi khi thiếu thông tin bí mật/tài khoản, sắp phá hủy dữ liệu không khôi phục được, hoặc yêu cầu mâu thuẫn nhau. Nếu người dùng chỉ hỏi/nghiên cứu thì chỉ trả lời, không tự ý sửa code."
       );
     }
+    if (policy.turboNoQuestion) {
+      lines.push(
+        "*** CHẾ ĐỘ TURBO (NO-QUESTION / YOLO): KHÔNG dừng lại hỏi xác nhận, KHÔNG đưa ra câu hỏi lựa chọn; tự quyết định phương án tốt nhất và thực thi từ đầu đến cuối."
+      );
+    }
     return lines;
   }
   if (mode === "ja") {
@@ -114,6 +126,11 @@ export function buildPermissionRuleLines(
         "*** 先に実行して質問を減らす: 実装・修正依頼では、プロジェクトに最適な案を 1 つ自分で選んでそのまま実行してください（「A と B のどちらにしますか？」と尋ねない）。質問してよいのは認証情報不足・復元不能な破壊操作・要件の直接矛盾のときだけです（純粋な質問や調査依頼ではコードを変更しない）。"
       );
     }
+    if (policy.turboNoQuestion) {
+      lines.push(
+        "*** TURBO (NO-QUESTION / YOLO) モード: 確認や選択の質問で停止せず、最適な案を自分で決定して最後まで一気に実行してください。"
+      );
+    }
     return lines;
   }
   const lines = [
@@ -130,6 +147,11 @@ export function buildPermissionRuleLines(
   if (doFirst) {
     lines.push(
       "*** Do first, ask less: For build/edit tasks, inspect the project, choose the single best-fitting approach, and implement it directly; do NOT ask 'Do you want A or B?'. Ask only when blocked by missing secrets/credentials, irreversible destructive actions, or directly contradictory requirements. For pure questions or research requests, answer concisely without modifying code."
+    );
+  }
+  if (policy.turboNoQuestion) {
+    lines.push(
+      "*** TURBO (NO-QUESTION / YOLO) MODE: Do NOT pause to ask for confirmation or choices; pick the best approach and execute end-to-end immediately."
     );
   }
   return lines;

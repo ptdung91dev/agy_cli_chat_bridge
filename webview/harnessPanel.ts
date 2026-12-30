@@ -146,10 +146,21 @@ function getCoordinatorStatusLine(run: RunState, locale: UiLocale): string {
   if (run.stage === "PAUSED_RESOURCE" || run.stage === "PAUSED_QUOTA") {
     return run.lastError || t(locale, "harnessCoordWaitingUser");
   }
-  const activeAgent = run.agents?.find((a) => a.status === "running");
-  const detail = activeAgent
-    ? `${t(locale, getRoleLabelKey(activeAgent.role))} (${activeAgent.id})`
-    : run.phaseDetail || run.stage;
+  const runningAgents = (run.agents || []).filter((a) => a.status === "running");
+  if (runningAgents.length > 0) {
+    const list = runningAgents
+      .map((a) => {
+        const shortModel = a.model ? a.model.replace(/^gemini-/, "") : "";
+        const meta = [a.id, shortModel, a.pid ? `PID ${a.pid}` : ""].filter(Boolean).join(" · ");
+        return `${t(locale, getRoleLabelKey(a.role))} (${meta})`;
+      })
+      .join(", ");
+    if (locale === "vi") return `Đang chạy ${runningAgents.length} CLI: ${list}`;
+    if (locale === "ja") return `CLI ${runningAgents.length} 件実行中: ${list}`;
+    return `Running ${runningAgents.length} CLI(s): ${list}`;
+  }
+  const detail =
+    run.activeWorker === "verify" && run.phaseDetail ? run.phaseDetail : run.stage;
   return t(locale, "harnessCoordWorking", { detail });
 }
 
@@ -175,7 +186,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       cardEl = document.createElement("section");
       cardEl.id = "harnessTimelineCard";
       cardEl.className = "h-flat-root";
-      cardEl.setAttribute("aria-label", "AI Office");
+      cardEl.setAttribute("aria-label", "Team AI");
       deps.timeline.appendChild(cardEl);
     }
     deps.emptyState.classList.add("hidden");
@@ -275,6 +286,11 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
             <span class="org-tile-row1">
               <span class="org-tile-name">${escapeHtml(roleLabel)}</span>
               <span class="org-tile-id">${escapeHtml(node.id)}</span>
+              ${
+                isNodeRunning && (shortModel || node.pid)
+                  ? `<span class="org-tile-cli">${escapeHtml([shortModel, node.pid ? `PID ${node.pid}` : ""].filter(Boolean).join(" · "))}</span>`
+                  : ""
+              }
               <span class="h-agent-status st-${escapeHtml(node.status)}">${escapeHtml(statusLabel)}</span>
             </span>
             <span class="org-tile-row2">
@@ -425,7 +441,6 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       )
       .join("");
 
-    const hasOpenEscalations = openEscalations.length > 0;
     const dockContent = `${stopRollbackHtml}${escalationsHtml}`;
     if (dockSlot) {
       if (dockContent) {
@@ -458,16 +473,28 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     }
 
     const milestones = run?.timeline || [];
+    const canContinue = Boolean(run && !running && run.stage !== "COMPLETED");
+    const doneTasks = run ? run.tasks.filter((tk) => tk.status === "completed").length : 0;
+    const progressPrefix =
+      run && run.tasks.length > 0
+        ? locale === "vi"
+          ? `Đã xong ${doneTasks}/${run.tasks.length} việc · `
+          : locale === "ja"
+          ? `${doneTasks}/${run.tasks.length} タスク完了 · `
+          : `${doneTasks}/${run.tasks.length} task(s) done · `
+        : "";
     const resumeReason =
-      run && !hasOpenEscalations && ["PAUSED_QUOTA", "PAUSED_RESOURCE", "STOPPED", "WAITING_USER", "FAILED"].includes(run.stage)
-        ? run.lastError ||
-          (run.stage === "STOPPED"
-            ? (locale === "vi" ? "Đang dừng theo yêu cầu. Bấm nếu muốn chạy tiếp từ bước hiện tại." : locale === "ja" ? "停止中です。続きから再開するには押してください。" : "Stopped. Click Resume to continue from this step.")
-            : run.stage === "PAUSED_QUOTA"
-            ? (locale === "vi" ? "Tạm dừng do hết hạn mức. Bấm khi hạn mức được làm mới." : locale === "ja" ? "クォータ上限で一時停止中です。" : "Paused due to quota. Click Resume after reset.")
-            : run.stage === "PAUSED_RESOURCE"
-            ? (locale === "vi" ? "Tạm dừng do thiếu RAM/dung lượng ổ C." : locale === "ja" ? "リソース不足で一時停止中です。" : "Paused due to low RAM/disk.")
-            : (locale === "vi" ? "Tạm dừng do gặp lỗi. Bấm để thử lại." : locale === "ja" ? "エラーで停止しました。再試行できます。" : "Stopped due to an error. Click Resume to retry."))
+      canContinue && run
+        ? `${progressPrefix}${
+            run.lastError ||
+            (run.stage === "STOPPED"
+              ? (locale === "vi" ? "Đang dừng theo yêu cầu. Bấm nếu muốn chạy tiếp từ bước hiện tại." : locale === "ja" ? "停止中です。続きから再開するには押してください。" : "Stopped. Click Resume to continue from this step.")
+              : run.stage === "PAUSED_QUOTA"
+              ? (locale === "vi" ? "Tạm dừng do hết hạn mức. Bấm khi hạn mức được làm mới." : locale === "ja" ? "クォータ上限で一時停止中です。" : "Paused due to quota. Click Resume after reset.")
+              : run.stage === "PAUSED_RESOURCE"
+              ? (locale === "vi" ? "Tạm dừng do thiếu RAM/dung lượng ổ C." : locale === "ja" ? "リソース不足で一時停止中です。" : "Paused due to low RAM/disk.")
+              : (locale === "vi" ? "Tạm dừng do gặp lỗi. Bấm để thử lại." : locale === "ja" ? "エラーで停止しました。再試行できます。" : "Stopped due to an error. Click Resume to retry."))
+          }`
         : "";
 
     const footerHtml = run
@@ -539,6 +566,11 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         ${govBadgeHtml}
         ${run ? buildPipelineHtml(run, locale) : ""}
         <span class="h-flat-spacer"></span>
+        ${
+          canContinue && run
+            ? `<button type="button" class="h-icon-act is-resume" data-h-resume="${escapeHtml(run.runId)}" title="${escapeHtml(t(locale, "harnessResumeBtn"))}">▶</button>`
+            : ""
+        }
         <button type="button" class="h-icon-act is-stop" data-h-stop-all ${running ? "" : "disabled"} title="${escapeHtml(t(locale, "harnessStopAllTitle"))}">■</button>
         <button type="button" class="h-icon-act" data-h-bootstrap-skills title="${escapeHtml(t(locale, "harnessBootstrapSkillsTitle"))}">★</button>
         <button type="button" class="h-icon-act" data-h-refresh title="${escapeHtml(t(locale, "harnessRefreshTitle"))}">↻</button>

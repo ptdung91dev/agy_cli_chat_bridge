@@ -173,9 +173,17 @@ export class WorkerRunner {
 
     const inactivityMs = options.inactivityTimeoutMs ?? 3 * 60 * 1000;
     const maxWallTimeMs = options.maxWallTimeMs ?? 8 * 60 * 1000;
-    const startedAtMs = Date.now();
+    let startedAtMs = Date.now();
+    let lastTickAt = Date.now();
     const watchdog = setInterval(() => {
       const now = Date.now();
+      const gap = now - lastTickAt;
+      lastTickAt = now;
+      if (gap > 30_000) {
+        // System likely slept/hibernated; shift timers so waking up doesn't kill a healthy worker
+        startedAtMs += gap;
+        lastActivityAt += gap;
+      }
       if (now - startedAtMs > maxWallTimeMs) {
         timedOut = true;
         errorMsg = `Worker '${options.taskId}' exceeded max runtime (${Math.round(maxWallTimeMs / 1000)}s).`;

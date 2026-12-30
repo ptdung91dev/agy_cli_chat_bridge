@@ -20,7 +20,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("globalGeminiMd", () => {
-  it("言語ごとに言語ルールと 2 つのハード固定ルールが切り替わること", async () => {
+  it("switches language rules and two hard-locked rules for each locale", async () => {
     const { composeGlobalGeminiMd } = await loadBundledModule(
       "src/services/globalGeminiMd.ts"
     );
@@ -46,7 +46,7 @@ describe("globalGeminiMd", () => {
     assert.match(custom, /SQL クエリ（特に DELETE、UPDATE 文）は実行しないでください。/);
   });
 
-  it("既存ファイルの言語ルール・固定ルールを重複させずカスタムルールのみ保持すること", async () => {
+  it("preserves custom rules without duplicating existing language or locked rules", async () => {
     const { parseGlobalGeminiMd, composeGlobalGeminiMd } = await loadBundledModule(
       "src/services/globalGeminiMd.ts"
     );
@@ -72,7 +72,7 @@ describe("globalGeminiMd", () => {
     assert.equal(lines[3], "*** Always keep explanations concise.");
   });
 
-  it("空保存でも 2 つのハード固定ルールは必ず残り、言語切替で自動同期すること", async () => {
+  it("keeps the two hard-locked rules on empty save and syncs automatically on locale switch", async () => {
     const {
       readGlobalGeminiMdState,
       writeGlobalGeminiMd,

@@ -180,11 +180,21 @@ function tryInstallExtension(vsixPath) {
       if (!found) continue;
 
       console.log(`\n==> Installing extension using ${found}`);
-      const res = spawnSync(found, ["--install-extension", vsixPath, "--force"], {
-        cwd: ROOT_DIR,
-        stdio: "inherit",
-        shell: process.platform === "win32" && found.toLowerCase().endsWith(".cmd"),
-      });
+      const isWinCmd = process.platform === "win32" && found.toLowerCase().endsWith(".cmd");
+      const res = isWinCmd
+        ? spawnSync(
+            "cmd.exe",
+            ["/d", "/s", "/c", `""${found}" --install-extension "${vsixPath}" --force"`],
+            {
+              cwd: ROOT_DIR,
+              stdio: "inherit",
+              windowsVerbatimArguments: true,
+            }
+          )
+        : spawnSync(found, ["--install-extension", vsixPath, "--force"], {
+            cwd: ROOT_DIR,
+            stdio: "inherit",
+          });
       if (res.status === 0) {
         return found;
       }

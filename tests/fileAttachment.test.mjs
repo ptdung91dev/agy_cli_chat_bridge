@@ -20,7 +20,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("fileAttachment", () => {
-  it("ファイル拡張子・MIME・バイナリ NUL バイトを正しく判定すること", async () => {
+  it("detects file extensions, MIME types, and binary NUL bytes accurately", async () => {
     const {
       classifyAttachmentKind,
       guessMimeByPathOrType,
@@ -39,7 +39,7 @@ describe("fileAttachment", () => {
     assert.equal(hasBinaryNullBytes(new Uint8Array([0x41, 0x00, 0x43])), true);
   });
 
-  it("readLocalFileAttachment が PDF・テキスト・フォルダ・バイナリを適切に読み取ること", async () => {
+  it("readLocalFileAttachment reads PDF, text, folder, and binary attachments properly", async () => {
     const { readLocalFileAttachment } = await loadBundledModule(
       "src/acp/pathInputHelper.ts"
     );

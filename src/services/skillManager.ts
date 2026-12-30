@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeJsonAtomic } from "../orchestrator/hookManager.js";
 import type {
   WorkspaceSkillDetail,
   WorkspaceSkillSource,
@@ -511,10 +512,7 @@ export function setWorkspaceSkillEnabled(
     delete manifest.exclude;
   }
 
-  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
-  const tmpPath = `${manifestPath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-  fs.renameSync(tmpPath, manifestPath);
+  writeJsonAtomic(manifestPath, manifest);
 }
 
 export function deleteWorkspaceSkill(

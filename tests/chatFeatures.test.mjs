@@ -29,13 +29,15 @@ describe("chatFeatures", async () => {
     shouldAutoRunNextQueuedPrompt,
     normalizeApprovalModeId,
     toCliApprovalModeArg,
+    isNoQuestionApprovalMode,
+    pickAutoApprovePermissionOption,
     shouldAttemptYoloRestore,
     shouldPreventYoloDowngrade,
     partitionToolCallsForDisplay,
   } = await loadBundledModule("src/shared/chatFeatures.ts");
 
   describe("Cursor position detection for multi-line inputs", () => {
-    it("単一行テキストではどのカーソル位置でも先頭行かつ末尾行であること", () => {
+    it("treats any cursor position in single-line text as both first and last line", () => {
       const text = "こんにちは世界";
       assert.equal(isCursorOnFirstLine(text, 0), true);
       assert.equal(isCursorOnLastLine(text, 0), true);
@@ -45,7 +47,7 @@ describe("chatFeatures", async () => {
       assert.equal(isCursorOnLastLine(text, text.length), true);
     });
 
-    it("複数行テキストにおいて先頭行・中間行・末尾行を正確に判別できること", () => {
+    it("detects first, middle, and last lines accurately in multi-line text", () => {
       const text = "line1\nline2\nline3";
       assert.equal(isCursorOnFirstLine(text, 0), true);
       assert.equal(isCursorOnLastLine(text, 0), false);
@@ -63,7 +65,7 @@ describe("chatFeatures", async () => {
       assert.equal(isCursorOnLastLine(text, text.length), true);
     });
 
-    it("空文字や範囲外のカーソル位置でも安全に動作すること", () => {
+    it("handles empty text and out-of-range cursor positions safely", () => {
       assert.equal(isCursorOnFirstLine("", 0), true);
       assert.equal(isCursorOnLastLine("", 0), true);
       assert.equal(isCursorOnFirstLine("a\nb", -5), true);
@@ -72,7 +74,7 @@ describe("chatFeatures", async () => {
   });
 
   describe("Prompt history navigation", () => {
-    it("複数行履歴でも ArrowUp で先頭カーソルを保ち連続で遡れること・下書き復元ができること", () => {
+    it("navigates multi-line history continuously with ArrowUp and restores draft text", () => {
       const history = ["1件目", "2件目\n2行目", "最新のメッセージ"];
       let state = { history, historyIndex: -1, draftText: "" };
       let currentValue = "作成中の草案";
@@ -123,7 +125,7 @@ describe("chatFeatures", async () => {
       assert.equal(res.draftText, "");
     });
 
-    it("下書きが空の場合は ArrowDown で末尾を超えるとクリアされること", () => {
+    it("clears input when pressing ArrowDown past the end with an empty draft", () => {
       const history = ["最初の質問"];
       const up = navigatePromptHistoryUp({ history, historyIndex: -1, draftText: "" }, "");
       const down = navigatePromptHistoryDown(
@@ -137,7 +139,7 @@ describe("chatFeatures", async () => {
   });
 
   describe("Queue helpers", () => {
-    it("buildQueuedPromptSummary が Base64 画像や PDF バイナリを含めないこと", () => {
+    it("buildQueuedPromptSummary excludes Base64 image and PDF binary payloads", () => {
       const summary = buildQueuedPromptSummary({
         id: "q1",
         text: "  画像を解析して  ",
@@ -176,7 +178,7 @@ describe("chatFeatures", async () => {
       assert.equal("tags" in summary, false);
     });
 
-    it("updateQueuedPromptText が順序・画像・添付タグを保持したままインプレース更新すること", () => {
+    it("updateQueuedPromptText updates text in place while preserving order, images, and attachments", () => {
       const queue = [
         { id: "q1", text: "1つ目", images: [], tags: [], createdAt: 1 },
         {
@@ -212,7 +214,7 @@ describe("chatFeatures", async () => {
       assert.equal(missing.status, "not_found");
     });
 
-    it("shouldAutoRunNextQueuedPrompt がエラー終了・手動キャンセル時に自動実行を止めること", () => {
+    it("shouldAutoRunNextQueuedPrompt stops auto-run on error exit or manual cancel", () => {
       const base = {
         shouldSweep: false,
         stopReason: "end_turn",
@@ -231,7 +233,7 @@ describe("chatFeatures", async () => {
   });
 
   describe("YOLO downgrade guard", () => {
-    it("許可確認中および応答直後に CLI が autoEdit へ落とす更新をブロックすること", () => {
+    it("blocks CLI downgrades to autoEdit during permission prompts and right after response", () => {
       assert.equal(normalizeApprovalModeId("auto_edit"), "accept-edits");
       assert.equal(normalizeApprovalModeId("autoEdit"), "accept-edits");
       assert.equal(normalizeApprovalModeId("accept-edits"), "accept-edits");
@@ -299,7 +301,7 @@ describe("chatFeatures", async () => {
       );
     });
 
-    it("shouldAttemptYoloRestore がクールダウンと最大試行回数で ping-pong ループを防ぐこと", () => {
+    it("shouldAttemptYoloRestore prevents ping-pong loops via cooldown and max attempts", () => {
       assert.equal(
         shouldAttemptYoloRestore({ attempts: 0, lastAttemptAt: 0, now: 10000 }),
         true
@@ -323,7 +325,7 @@ describe("chatFeatures", async () => {
   });
 
   describe("Tool call display partitioning", () => {
-    it("実行中は最新または進行中の1件のみ表示し、完了時は全件を履歴へ畳むこと", () => {
+    it("shows only the latest or active tool call while running and collapses all when done", () => {
       const order = ["t1", "t2", "t3"];
       const statuses = new Map([
         ["t1", "completed"],
@@ -350,7 +352,7 @@ describe("chatFeatures", async () => {
   });
 
   describe("groupModelsByFamily", () => {
-    it("フラットなモデル一覧をファミリー＋ピルへ整理し、effort 順へ並べること", () => {
+    it("groups flat model list into families and pills sorted by effort", () => {
       const grouped = groupModelsByFamily([
         { modelId: "h-high", displayName: "Gemini Helium (High)" },
         { modelId: "h-low", displayName: "Gemini Helium (Low)" },
@@ -373,6 +375,48 @@ describe("chatFeatures", async () => {
       );
       assert.equal(grouped[2].family, "Auto");
       assert.equal(grouped[2].variants[0].shortLabel, "");
+    });
+  });
+
+  describe("Turbo / No-question approval helpers", () => {
+    it("isNoQuestionApprovalMode matches turbo and yolo only", () => {
+      assert.equal(isNoQuestionApprovalMode("turbo"), true);
+      assert.equal(isNoQuestionApprovalMode("TURBO"), true);
+      assert.equal(isNoQuestionApprovalMode("yolo"), true);
+      assert.equal(isNoQuestionApprovalMode("auto"), false);
+      assert.equal(isNoQuestionApprovalMode("accept-edits"), false);
+      assert.equal(isNoQuestionApprovalMode("default"), false);
+      assert.equal(isNoQuestionApprovalMode("plan"), false);
+      assert.equal(isNoQuestionApprovalMode(undefined), false);
+    });
+
+    it("pickAutoApprovePermissionOption prefers allow_always, then allow_once, then name/fallback", () => {
+      assert.equal(
+        pickAutoApprovePermissionOption([
+          { optionId: "once", kind: "allow_once", name: "Allow once" },
+          { optionId: "always", kind: "allow_always", name: "Allow always" },
+        ]),
+        "always"
+      );
+      assert.equal(
+        pickAutoApprovePermissionOption([
+          { optionId: "deny", kind: "reject_once", name: "Reject" },
+          { optionId: "once", kind: "allow_once", name: "Allow once" },
+        ]),
+        "once"
+      );
+      assert.equal(
+        pickAutoApprovePermissionOption([
+          { optionId: "cancel", name: "Cancel" },
+          { optionId: "proceed_custom", name: "Proceed" },
+        ]),
+        "proceed_custom"
+      );
+      assert.equal(
+        pickAutoApprovePermissionOption([{ optionId: "fallback_opt", name: "OK" }]),
+        "fallback_opt"
+      );
+      assert.equal(pickAutoApprovePermissionOption([]), null);
     });
   });
 });

@@ -1583,6 +1583,9 @@ processDrawerBody.addEventListener("click", (e) => {
 });
 
 function getModeIconSvg(modeId: string): string {
+  if (modeId === "turbo") {
+    return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.2 1.8L3.4 9h4.1l-.7 5.2L12.6 7H8.5l.7-5.2Z"/></svg>`;
+  }
   if (modeId === "yolo" || modeId === "auto") {
     return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8l5 2v4c0 3.2-2.1 5.6-5 6.5-2.9-.9-5-3.3-5-6.5v-4l5-2Z"/><path d="M8 5.2v3.3M8 10.6h.01"/></svg>`;
   }
@@ -1606,6 +1609,8 @@ function getModeDescription(mode: ModeOption): string {
       return t(loc, "modeDescAcceptEdits");
     case "auto":
       return t(loc, "modeDescAuto");
+    case "turbo":
+      return t(loc, "modeDescTurbo");
     case "yolo":
       return t(loc, "modeDescYolo");
     case "plan":
@@ -1625,12 +1630,13 @@ function renderModePicker(): void {
   const modeList =
     availableModes.length > 0
       ? availableModes
-      : [{ id: currentModeIdState || "auto", name: currentModeIdState === "default" ? "Default" : currentModeIdState === "accept-edits" ? "Accept edits" : currentModeIdState === "plan" ? "Plan" : "Auto" }];
+      : [{ id: currentModeIdState || "auto", name: currentModeIdState === "default" ? "Default" : currentModeIdState === "accept-edits" ? "Accept edits" : currentModeIdState === "turbo" ? "Turbo" : currentModeIdState === "plan" ? "Plan" : "Auto" }];
   const active =
     modeList.find((m) => m.id === currentModeIdState) || modeList[0];
 
   modePickerIcon.innerHTML = getModeIconSvg(active.id);
   modePickerLabel.textContent = active.name || active.id;
+  modePickerBtn.classList.toggle("is-turbo", active.id === "turbo" || active.id === "yolo");
   modePickerBtn.title = t(loc, "modePickerLabelTitle", {
     label: active.name || active.id,
     desc: getModeDescription(active),

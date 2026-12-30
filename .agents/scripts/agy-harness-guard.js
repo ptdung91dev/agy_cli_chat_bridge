@@ -344,7 +344,13 @@ function main() {
       }
       if (toolName === "run_command") {
         const args = toolCall.args || {};
-        handleCommandCheck(args.CommandLine || args.commandLine || "", policy, Boolean(lease));
+        const isWorkspaceWideLease = Boolean(
+          lease &&
+          Array.isArray(lease.ownedPaths) &&
+          lease.ownedPaths.includes("**") &&
+          (!Array.isArray(lease.forbiddenPaths) || lease.forbiddenPaths.length === 0)
+        );
+        handleCommandCheck(args.CommandLine || args.commandLine || "", policy, Boolean(lease) && !isWorkspaceWideLease);
         emit({});
       }
 

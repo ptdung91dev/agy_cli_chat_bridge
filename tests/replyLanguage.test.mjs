@@ -18,7 +18,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("replyLanguage", () => {
-  it("不明・空の値はデフォルトの英語 (en) に正規化すること", async () => {
+  it("normalizes unknown or empty values to default English (en)", async () => {
     const { DEFAULT_REPLY_LANGUAGE, normalizeReplyLanguageMode } = await loadBundledModule(
       "src/services/replyLanguage.ts"
     );
@@ -31,7 +31,7 @@ describe("replyLanguage", () => {
     assert.equal(normalizeReplyLanguageMode("custom"), "custom");
   });
 
-  it("通常プロンプトには選択言語の指示を先頭付与し、スラッシュコマンドには付与しないこと", async () => {
+  it("prepends the selected language instruction to normal prompts but not slash commands", async () => {
     const { applyReplyLanguageToPromptText } = await loadBundledModule(
       "src/services/replyLanguage.ts"
     );
@@ -58,7 +58,7 @@ describe("replyLanguage", () => {
     assert.equal(applyReplyLanguageToPromptText("$my-skill test", "vi"), "$my-skill test");
   });
 
-  it("~/.gemini/GEMINI.md 内の競合する言語ルールを検出すること", async () => {
+  it("detects conflicting language rules inside ~/.gemini/GEMINI.md", async () => {
     const { detectGeminiMdLanguageConflictText } = await loadBundledModule(
       "src/services/replyLanguage.ts"
     );

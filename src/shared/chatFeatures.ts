@@ -191,6 +191,26 @@ export function toCliApprovalModeArg(
   return "yolo";
 }
 
+/** Returns true when approval mode is Turbo or YOLO (auto-approve without prompting). */
+export function isNoQuestionApprovalMode(modeId?: string): boolean {
+  const normalized = normalizeApprovalModeId(modeId || "").toLowerCase();
+  return normalized === "turbo" || normalized === "yolo";
+}
+
+/** Picks the best allow option for automatic permission approval in Turbo/YOLO mode. */
+export function pickAutoApprovePermissionOption(
+  options: Array<{ optionId: string; kind?: string; name?: string }>
+): string | null {
+  if (!Array.isArray(options) || options.length === 0) return null;
+  const allowAlways = options.find((o) => o.kind === "allow_always");
+  if (allowAlways) return allowAlways.optionId;
+  const allowOnce = options.find((o) => o.kind === "allow_once");
+  if (allowOnce) return allowOnce.optionId;
+  const byName = options.find((o) => /allow|proceed|approve/i.test(`${o.optionId} ${o.name || ""}`));
+  if (byName) return byName.optionId;
+  return options[0]?.optionId ?? null;
+}
+
 export const YOLO_RESTORE_WINDOW_MS = 15000;
 export const YOLO_RESTORE_COOLDOWN_MS = 1500;
 export const YOLO_MAX_RESTORE_ATTEMPTS = 3;

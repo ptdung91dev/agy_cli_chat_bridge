@@ -19,7 +19,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("uriHelper", () => {
-  it("Windows 互換の file:// URI を先頭余剰スラッシュなしで生成すること", async () => {
+  it("generates Windows-compatible file:// URIs without extra leading slashes", async () => {
     const { toGeminiResourceUri } = await loadBundledModule("src/acp/uriHelper.ts");
 
     assert.equal(
@@ -33,7 +33,7 @@ describe("uriHelper", () => {
     );
   });
 
-  it("resource_link・resource (選択範囲)・image・text のプロンプトブロックを組み立てること", async () => {
+  it("builds resource_link, resource (selection), image, and text prompt blocks", async () => {
     const { buildPromptBlocks } = await loadBundledModule("src/acp/uriHelper.ts");
 
     const blocks = buildPromptBlocks(
@@ -87,7 +87,7 @@ describe("uriHelper", () => {
     assert.deepEqual(blocks[4], { type: "text", text: "日本語で説明してください" });
   });
 
-  it("embedded 種別の PDF (blob) およびテキストファイルを resource ブロックへ変換すること", async () => {
+  it("converts embedded PDF (blob) and text file attachments into resource blocks", async () => {
     const { buildPromptBlocks } = await loadBundledModule("src/acp/uriHelper.ts");
 
     const blocks = buildPromptBlocks(
@@ -136,7 +136,7 @@ describe("uriHelper", () => {
     assert.deepEqual(blocks[2], { type: "text", text: "添付ファイルを要約してください" });
   });
 
-  it("空・未定義パスや不正タグでもクラッシュせず安全にフォールバックすること", async () => {
+  it("falls back safely on empty/undefined paths or malformed tags without crashing", async () => {
     const { toGeminiResourceUri, buildPromptBlocks } = await loadBundledModule("src/acp/uriHelper.ts");
 
     assert.equal(toGeminiResourceUri("", "", "E:\\proj"), "file://");

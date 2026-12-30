@@ -317,6 +317,7 @@ export interface RunState {
   usage: RunTokenUsage;
   lastError?: string;
   pausedUntil?: string;
+  activeElapsedMs?: number;
   createdAt: string;
   updatedAt: string;
 }

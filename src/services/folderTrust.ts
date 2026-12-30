@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeJsonAtomic } from "../orchestrator/hookManager.js";
 import type { FolderTrustRule, FolderTrustState } from "../shared/types.js";
 
 export interface FolderTrustOptions {
@@ -255,10 +256,7 @@ export function saveFolderTrustDecision(
   const nextList = alreadyExists ? existingList : [...existingList, trimmed];
   settingsObj.trustedWorkspaces = nextList;
 
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(settingsObj, null, 2)}\n`, "utf8");
-  fs.renameSync(tmpPath, filePath);
+  writeJsonAtomic(filePath, settingsObj);
 
   const out: Record<string, FolderTrustRule> = {};
   for (const item of nextList) {

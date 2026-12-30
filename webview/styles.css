@@ -2207,6 +2207,17 @@ body.is-resizing-composer * {
   color: var(--ag-fg);
 }
 
+#modePickerBtn.is-turbo {
+  color: #f5b942;
+  background: rgba(245, 185, 66, 0.12);
+  border: 1px solid rgba(245, 185, 66, 0.35);
+}
+
+#modePickerBtn.is-turbo:hover,
+#modePickerBtn.is-turbo[aria-expanded="true"] {
+  background: rgba(245, 185, 66, 0.2);
+}
+
 .mode-picker-icon {
   display: inline-flex;
   align-items: center;
@@ -4316,16 +4327,17 @@ body.is-resizing-composer * {
   z-index: 6;
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 2px;
+  gap: 7px;
+  row-gap: 4px;
+  padding: 6px 2px;
   background: var(--vscode-sideBar-background, var(--vscode-editor-background, #1e1e1e));
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   overflow: hidden;
 }
 
 .h-flat-title {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--vscode-foreground);
   white-space: nowrap;
@@ -4334,10 +4346,15 @@ body.is-resizing-composer * {
 .h-gov-dot-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 12px;
+  gap: 4px;
+  font-size: 13.5px;
   color: var(--vscode-descriptionForeground);
   white-space: nowrap;
+}
+
+.h-gov-dot-wrap .harness-zone-dot {
+  width: 9px;
+  height: 9px;
 }
 
 .h-gov-dot-wrap.zone-yellow .harness-zone-dot {
@@ -4351,8 +4368,8 @@ body.is-resizing-composer * {
 .h-flat-pipe {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 12px;
+  gap: 5px;
+  font-size: 13.5px;
   color: var(--vscode-descriptionForeground);
   white-space: nowrap;
   overflow: hidden;
@@ -4386,10 +4403,15 @@ body.is-resizing-composer * {
   color: var(--vscode-foreground);
   opacity: 0.8;
   cursor: pointer;
-  padding: 1px 4px;
+  padding: 3px 6px;
+  min-width: 26px;
+  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 4px;
-  font-size: 13px;
-  line-height: 1.2;
+  font-size: 17px;
+  line-height: 1;
 }
 
 .h-icon-act:hover:not(:disabled) {
@@ -4399,6 +4421,10 @@ body.is-resizing-composer * {
 
 .h-icon-act.is-stop:not(:disabled) {
   color: var(--vscode-errorForeground, #f48771);
+}
+
+.h-icon-act.is-resume {
+  color: var(--vscode-testing-iconPassed, #73c991);
 }
 
 .h-icon-act:disabled {
@@ -4461,7 +4487,13 @@ body.is-resizing-composer * {
 .h-flat-err {
   font-size: 12.5px;
   color: var(--vscode-errorForeground, #f48771);
-  padding: 2px 4px;
+  padding: 5px 8px;
+  border-radius: 3px;
+  background: rgba(244, 135, 113, 0.1);
+  border: 1px solid rgba(244, 135, 113, 0.35);
+  word-break: break-word;
+  white-space: pre-wrap;
+  line-height: 1.4;
 }
 
 .h-flat-empty {
@@ -4582,6 +4614,18 @@ body.is-resizing-composer * {
   flex: 1;
 }
 
+.org-tile-cli {
+  font-size: 10.5px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  color: var(--vscode-descriptionForeground);
+  background: rgba(128, 128, 128, 0.14);
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 3px;
+  padding: 0 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .org-tile-act {
   font-size: 12px;
   color: var(--vscode-descriptionForeground);
@@ -4589,6 +4633,14 @@ body.is-resizing-composer * {
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
+}
+
+.org-tile.st-failed .org-tile-act {
+  white-space: normal;
+  word-break: break-word;
+  overflow: visible;
+  text-overflow: clip;
+  color: var(--vscode-errorForeground, #f48771);
 }
 
 .org-tile-dur {

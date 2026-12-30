@@ -18,7 +18,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("pathInputHelper", () => {
-  it("text/uri-list と resourceurls から URI 一覧を正しく抽出すること", async () => {
+  it("extracts URI list accurately from text/uri-list and resourceurls", async () => {
     const { parseUriListText, parseResourceUrlsJson } = await loadBundledModule(
       "src/shared/pathUtils.ts"
     );
@@ -44,7 +44,7 @@ describe("pathInputHelper", () => {
     assert.deepEqual(parseResourceUrlsJson("invalid json"), []);
   });
 
-  it("file:// URI や生パスをワークスペース内外に応じて整形・重複排除すること", async () => {
+  it("formats and deduplicates file:// URIs and raw paths for workspace and external files", async () => {
     const {
       uriOrPathToFsPath,
       resolvePromptPathTokens,
@@ -97,7 +97,7 @@ describe("pathInputHelper", () => {
     assert.equal(isImageFilePath("C:/tmp/notes.txt"), false);
   });
 
-  it("insertPathsIntoPromptText がカーソル位置前後へ適切な余白付きでパスを挿入すること", async () => {
+  it("insertPathsIntoPromptText inserts paths at the cursor with proper spacing", async () => {
     const { insertPathsIntoPromptText } = await loadBundledModule(
       "src/shared/pathUtils.ts"
     );

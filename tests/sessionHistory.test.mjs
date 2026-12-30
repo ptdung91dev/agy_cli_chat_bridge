@@ -18,7 +18,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("sessionHistory", () => {
-  it("空の既定タイトル・undefined ID・重複エントリを自動でクリーンアップすること", async () => {
+  it("cleans up empty default titles, undefined IDs, and duplicate entries automatically", async () => {
     const { sanitizeSavedSessions } = await loadBundledModule(
       "src/services/sessionHistory.ts"
     );
@@ -38,7 +38,7 @@ describe("sessionHistory", () => {
     assert.equal(res.sessions[0].title, "バグ修正について");
   });
 
-  it("プロンプト実行時に履歴を先頭登録し、手動変更済みタイトルは保持すること", async () => {
+  it("registers executed prompts at the top of history and preserves manually renamed titles", async () => {
     const { upsertActiveSessionOnPrompt, removeSessionById, isMissingCliSessionError } =
       await loadBundledModule("src/services/sessionHistory.ts");
 

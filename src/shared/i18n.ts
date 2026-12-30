@@ -75,7 +75,7 @@ const EN = {
   quotaNoData: "No usage data yet. Send a message or click Refresh.",
 
   // Harness panel
-  harnessTitle: "AI Office",
+  harnessTitle: "Team AI",
   backToChat: "← Back to chat",
   backToChatTitle: "Return to chat view",
   harnessStopAll: "■ Stop All",
@@ -296,7 +296,7 @@ const EN = {
             </ul>
           </div>
           <div class="manual-card">
-            <h3>Team AI (AI Office)</h3>
+            <h3>Team AI</h3>
             <ul class="manual-list">
               <li>Coordinates multi-step tasks (Analysis · Design → Design Review → Planner → Parallel Dev waves → Code Review → Acceptance) on a single working tree.</li>
               <li>Uses exclusive file leases, <code>PreToolUse</code> hook guards, a Resource Governor, and Stop All / Rollback controls.</li>
@@ -366,6 +366,7 @@ const EN = {
   modeDescDefault: "Asks for approval before edits and command execution.",
   modeDescAcceptEdits: "Auto-approves workspace file edits; asks before running commands.",
   modeDescAuto: "Auto-approves edits and safe commands; asks only for risky actions.",
+  modeDescTurbo: "No-question mode (YOLO): auto-approves all tools, commands, and Team AI steps without pausing.",
   modeDescYolo: "Auto-approves all tools and commands without prompting.",
   modeDescPlan: "Prioritizes planning and research without modifying code before approval.",
   modeDescFallback: "Runs with this approval mode.",
@@ -528,7 +529,7 @@ const VI: Record<UiMessageKey, string> = {
   quotaOpenTerminalBtn: "Mở agy usage trong terminal",
   quotaNoData: "Chưa có dữ liệu sử dụng. Hãy gửi tin nhắn hoặc nhấn Làm mới.",
 
-  harnessTitle: "Văn phòng AI",
+  harnessTitle: "Team AI",
   backToChat: "← Quay lại chat",
   backToChatTitle: "Quay về màn hình chat",
   harnessStopAll: "■ Dừng tất cả",
@@ -707,7 +708,7 @@ const VI: Record<UiMessageKey, string> = {
             <h3>Hai tab chính &amp; Thanh công cụ</h3>
             <div class="manual-table">
               <div class="manual-row"><span class="manual-key"><code>Chat</code></span><span>Trò chuyện trực tiếp với 1 CLI riêng, tự lưu mốc khôi phục trước khi sửa file.</span></div>
-              <div class="manual-row"><span class="manual-key"><code>Team AI</code></span><span>Văn phòng AI tự động chia việc (Phân tích · Thiết kế → Lên kế hoạch → Dev song song → Review → Nghiệm thu).</span></div>
+              <div class="manual-row"><span class="manual-key"><code>Team AI</code></span><span>Team AI tự động chia việc (Phân tích · Thiết kế → Lên kế hoạch → Dev song song → Review → Nghiệm thu).</span></div>
               <div class="manual-row"><span class="manual-key"><code>⏱ Mốc (N)</code></span><span>Mở danh sách mốc đã lưu để Khôi phục hoặc Áp dụng lại thay đổi theo từng lượt.</span></div>
               <div class="manual-row"><span class="manual-key"><code>⏱</code></span><span>Lịch sử phiên (khôi phục, đổi tên, xóa).</span></div>
               <div class="manual-row"><span class="manual-key"><code>＋</code></span><span>Bắt đầu phiên chat mới.</span></div>
@@ -745,7 +746,7 @@ const VI: Record<UiMessageKey, string> = {
             </ul>
           </div>
           <div class="manual-card">
-            <h3>Team AI (Văn phòng AI)</h3>
+            <h3>Team AI</h3>
             <ul class="manual-list">
               <li>Tự động điều phối tác vụ dài (Phân tích · Thiết kế → Phản biện thiết kế → Lên kế hoạch → Dev song song → Review code → Nghiệm thu) trên cùng một working tree.</li>
               <li>Dùng khóa file độc quyền (lease), <code>PreToolUse</code> hook guard, Resource Governor và nút Dừng tất cả / Khôi phục.</li>
@@ -813,6 +814,7 @@ const VI: Record<UiMessageKey, string> = {
   modeDescDefault: "Hỏi xác nhận trước khi sửa tệp và chạy lệnh.",
   modeDescAcceptEdits: "Tự duyệt sửa tệp trong workspace; hỏi khi chạy lệnh.",
   modeDescAuto: "Tự duyệt sửa tệp và lệnh an toàn; chỉ hỏi với thao tác rủi ro.",
+  modeDescTurbo: "Chế độ không hỏi (Turbo / YOLO): tự động duyệt mọi công cụ, lệnh và bước của Team AI, không dừng lại hỏi.",
   modeDescYolo: "Tự duyệt mọi công cụ và lệnh không cần hỏi.",
   modeDescPlan: "Ưu tiên lập kế hoạch và khảo sát, không sửa code trước khi được duyệt.",
   modeDescFallback: "Chạy theo chế độ duyệt này.",
@@ -1254,6 +1256,7 @@ const JA: Record<UiMessageKey, string> = {
   modeDescDefault: "編集・コマンド実行の前に毎回承認を求めます。",
   modeDescAcceptEdits: "ワークスペース内のファイル編集を自動承認し、コマンド実行時のみ確認します。",
   modeDescAuto: "編集と安全なコマンドを自動承認し、不可逆な操作のみ確認します。",
+  modeDescTurbo: "質問なしモード (Turbo / YOLO): すべてのツール・コマンド・Team AI 工程を自動承認し、確認で停止しません。",
   modeDescYolo: "すべてのツール・コマンドを制限なく自動承認します。",
   modeDescPlan: "計画作成・調査を優先し、承認前にコードを変更しません。",
   modeDescFallback: "この承認モードで実行します。",

@@ -41,7 +41,8 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     private readonly extensionRoot: string,
     private readonly getWorkspaceRoot: () => string | undefined,
     private readonly quotaTracker: QuotaTracker,
-    private readonly getLocale: () => UiLocale = () => "en"
+    private readonly getLocale: () => UiLocale = () => "en",
+    private readonly getIsTurboMode: () => boolean = () => false
   ) {
     super();
     this.saveWatcher = vscode.workspace.onDidSaveTextDocument((doc) => {
@@ -61,6 +62,7 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
       allowOutsideWorkspaceFiles: cfg.get<boolean>("allowOutsideWorkspaceFiles", false),
       dbAccessMode: cfg.get<"readonly" | "readwrite">("dbAccessMode", "readonly"),
       doFirstAskLess: cfg.get<boolean>("doFirstAskLess", true),
+      turboNoQuestion: this.getIsTurboMode(),
     });
   }
 
@@ -101,8 +103,10 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
           getUserDirtyPaths: () => new Set(this.userDirtyPaths),
           getLocale: () => this.getLocale(),
           getPermissionPolicy: () => this.getPermissionPolicy(),
+          isTurboMode: () => this.getIsTurboMode(),
         },
       });
+      this.scheduler.hydrateLatestUnfinishedRun();
     }
     return this.scheduler;
   }
@@ -180,7 +184,7 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
       "PAUSED_RESOURCE",
       "PAUSED_QUOTA",
     ]);
-    if (active && !terminalOrPaused.has(active.stage)) {
+    if (active && sched.isRunDriving() && !terminalOrPaused.has(active.stage)) {
       const loc = this.getLocale();
       throw new Error(
         loc === "vi"
@@ -211,7 +215,7 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
       "PAUSED_RESOURCE",
       "PAUSED_QUOTA",
     ]);
-    if (active && !terminalOrPaused.has(active.stage)) {
+    if (active && sched.isRunDriving() && !terminalOrPaused.has(active.stage)) {
       const loc = this.getLocale();
       throw new Error(
         loc === "vi"

@@ -20,7 +20,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("hookManager (non-destructive merge & ignore entries)", () => {
-  it("既存のユーザー Hook を破壊せず agy-harness-guard のみをマージし .gitignore / .vscodeignore を更新すること", async () => {
+  it("merges only agy-harness-guard without clobbering existing user hooks and updates ignore files", async () => {
     const { ensureHarnessHookInstalled, HARNESS_HOOK_KEY } = await loadBundledModule(
       "src/orchestrator/hookManager.ts"
     );
@@ -58,7 +58,7 @@ describe("hookManager (non-destructive merge & ignore entries)", () => {
     }
   });
 
-  it("壊れた JSON の hooks.json を安全に拒否して明確なエラーを投げること", async () => {
+  it("safely rejects malformed hooks.json with a clear error", async () => {
     const { ensureHarnessHookInstalled } = await loadBundledModule(
       "src/orchestrator/hookManager.ts"
     );
@@ -67,6 +67,23 @@ describe("hookManager (non-destructive merge & ignore entries)", () => {
       fs.mkdirSync(path.join(ws, ".agents"), { recursive: true });
       fs.writeFileSync(path.join(ws, ".agents", "hooks.json"), "{ invalid json", "utf8");
       assert.throws(() => ensureHarnessHookInstalled(ws, process.cwd()), /Invalid JSON/);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("writeJsonAtomic overwrites cleanly across rapid writes and leaves no .tmp files", async () => {
+    const { writeJsonAtomic } = await loadBundledModule("src/orchestrator/hookManager.ts");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-atomic-"));
+    try {
+      const target = path.join(ws, "state.json");
+      for (let i = 1; i <= 25; i++) {
+        writeJsonAtomic(target, { seq: i, label: `step-${i}` });
+      }
+      const parsed = JSON.parse(fs.readFileSync(target, "utf8"));
+      assert.deepEqual(parsed, { seq: 25, label: "step-25" });
+      const leftoverTmp = fs.readdirSync(ws).filter((f) => f.endsWith(".tmp"));
+      assert.deepEqual(leftoverTmp, []);
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }

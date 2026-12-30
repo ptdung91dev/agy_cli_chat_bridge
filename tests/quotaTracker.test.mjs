@@ -19,7 +19,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("QuotaTracker", () => {
-  it("/about 出力を解析して Tier ごとの日次上限を設定できること", async () => {
+  it("parses /about output and sets daily limits per tier", async () => {
     const { QuotaTracker, parseAboutText } = await loadBundledModule(
       "src/services/quotaTracker.ts"
     );
@@ -47,7 +47,7 @@ describe("QuotaTracker", () => {
     assert.equal(state.dailyLimitLabel, "1,500 req/day");
   });
 
-  it("セッション・モデル別トークンを集計し日付変更時にロールオーバーすること", async () => {
+  it("aggregates tokens per session and model and rolls over on date change", async () => {
     const { QuotaTracker } = await loadBundledModule("src/services/quotaTracker.ts");
 
     let currentDay = new Date("2026-12-18T10:00:00");
@@ -98,14 +98,14 @@ describe("QuotaTracker", () => {
     assert.equal(nextDayState.dailyTokens, 0);
   });
 
-  it("429 や RESOURCE_EXHAUSTED を含むエラーをクォータ警告として記録すること", async () => {
+  it("records errors containing 429 or RESOURCE_EXHAUSTED as quota warnings", async () => {
     const { QuotaTracker } = await loadBundledModule("src/services/quotaTracker.ts");
     const tracker = new QuotaTracker();
     const s = tracker.recordPossibleQuotaError("HTTP 429 RESOURCE_EXHAUSTED");
     assert.ok(s.quotaWarning.includes("429"));
   });
 
-  it("agy usage TSV および ACP /usage Markdown 形式を解析し Tier メタを反映できること", async () => {
+  it("parses agy usage TSV and ACP /usage Markdown formats and reflects tier metadata", async () => {
     const { QuotaTracker, parseAgyUsageText } = await loadBundledModule(
       "src/services/quotaTracker.ts"
     );

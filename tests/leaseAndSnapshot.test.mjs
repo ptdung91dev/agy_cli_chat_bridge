@@ -20,7 +20,7 @@ async function loadBundledModule(entryRelPath) {
 }
 
 describe("LeaseManager & SnapshotManager (Single Working Tree)", () => {
-  it("排他的 lease の取得・重複拒否・解放・GlobalBuildMutex 直列化が機能すること", async () => {
+  it("supports exclusive lease acquire, conflict rejection, release, and GlobalBuildMutex serialization", async () => {
     const { LeaseManager, GlobalBuildMutex } = await loadBundledModule(
       "src/orchestrator/leaseManager.ts"
     );
@@ -58,7 +58,7 @@ describe("LeaseManager & SnapshotManager (Single Working Tree)", () => {
     }
   });
 
-  it("Pre-image rollback と 2段階監査 (unleasedPaths) が並列ワーカーを誤検知しないこと", async () => {
+  it("pre-image rollback and two-tier audit (unleasedPaths) avoid false positives on parallel workers", async () => {
     const {
       captureWorkspaceManifest,
       auditUnleasedPaths,

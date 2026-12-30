@@ -29,7 +29,7 @@ function makeTempEnv() {
 }
 
 describe("skillManager (.agents/skills & .agents/skills.json)", () => {
-  it("YAML frontmatter を解析・再シリアライズし追加フィールドを保持すること", async () => {
+  it("parses and re-serializes YAML frontmatter while preserving extra fields", async () => {
     const { parseSkillMarkdown, serializeSkillMarkdown } = await loadBundledModule(
       "src/services/skillManager.ts"
     );
@@ -64,7 +64,7 @@ describe("skillManager (.agents/skills & .agents/skills.json)", () => {
     assert.match(saved, /description: 'Electron アプリ名を変更する'/);
   });
 
-  it("新規スキルを .agents/skills/ に作成・一覧・編集・削除すること", async () => {
+  it("creates, lists, edits, and deletes skills in .agents/skills/", async () => {
     const {
       saveWorkspaceSkill,
       listWorkspaceSkills,
@@ -121,7 +121,7 @@ describe("skillManager (.agents/skills & .agents/skills.json)", () => {
     }
   });
 
-  it(".agents/skills.json の exclude を安全に更新し、グローバル競合とレガシー .gemini/skills を検出すること", async () => {
+  it("safely updates exclude in .agents/skills.json and detects global conflicts and legacy .gemini/skills", async () => {
     const {
       saveWorkspaceSkill,
       setWorkspaceSkillEnabled,
