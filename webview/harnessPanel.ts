@@ -190,9 +190,104 @@ interface GraphEdge {
   anim?: boolean;
 }
 
+function getNodeErrorInfo(
+  run: RunState,
+  node: HarnessAgentNode
+): { errorCount: number; errorDetails: string[]; isRecovered: boolean } {
+  const details: string[] = [];
+  const pushUnique = (raw?: string) => {
+    const clean = String(raw || "").trim();
+    if (!clean) return;
+    if (!details.includes(clean)) details.push(clean);
+  };
+
+  // 1) Explicit recorded details from scheduler (new runs)
+  for (const d of node.errorDetails || []) pushUnique(d);
+
+  // 2) Failed acceptance evidence for verify node (works for historical runs too)
+  if (node.id === "verify" || node.role === "tester") {
+    for (const ev of run.evidence || []) {
+      if (!ev.passed) {
+        const snippet = (ev.outputSummary || "").trim().slice(0, 320);
+        pushUnique(`[${ev.acId}] (exit=${ev.exitCode ?? 1})${snippet ? `: ${snippet}` : ""}`);
+      }
+    }
+  }
+
+  // 3) Escalations targeting this node (avoid leaking old esc-rev-* errors onto healthy review nodes)
+  for (const esc of run.escalations || []) {
+    if (esc.taskId === node.id) {
+      pushUnique(esc.message || esc.title);
+    } else if (
+      !esc.taskId &&
+      node.id.startsWith("review-") &&
+      esc.id.startsWith("esc-rev-") &&
+      (node.status === "failed" || node.status === "needs_coordinator")
+    ) {
+      pushUnique(esc.message || esc.title);
+    }
+  }
+
+  // 4) Error entries in activityLog for this node
+  for (const act of run.activityLog || []) {
+    if (act.taskId === node.id && (act.kind === "error" || act.status === "error")) {
+      pushUnique(act.summary);
+    }
+  }
+
+  // 5) Failed tools summary
+  for (const tl of node.tools || []) {
+    if (tl.status === "error") {
+      pushUnique(`${tl.name}${tl.target ? `: ${tl.target}` : ""}`);
+    }
+  }
+
+  // 6) Fallback to node resultSummary/currentActivity when node ended failed/needs_coordinator
+  if (details.length === 0 && (node.status === "failed" || node.status === "needs_coordinator")) {
+    pushUnique(node.resultSummary || node.currentActivity);
+  }
+
+  const rawCount = Math.max(node.errorCount ?? 0, details.length);
+  const hadError =
+    rawCount > 0 || node.status === "failed" || node.status === "needs_coordinator";
+
+  const hasDownstreamActiveOrDone = (run.agents || []).some(
+    (other) =>
+      other.id !== node.id &&
+      (other.waveIndex > node.waveIndex ||
+        (node.id === "spec-r1" && other.id === "spec-r2") ||
+        (node.id === "spec-skeptic-r1" && other.id === "spec-skeptic-r2")) &&
+      (other.status === "running" ||
+        other.status === "completed" ||
+        other.status === "failed" ||
+        other.status === "needs_coordinator")
+  );
+  const isRecovered =
+    hadError &&
+    (Boolean(node.recovered) ||
+      run.stage === "COMPLETED" ||
+      (node.status === "completed" && rawCount > 0) ||
+      ((node.status === "failed" || node.status === "needs_coordinator") &&
+        hasDownstreamActiveOrDone));
+
+  return {
+    errorCount: hadError ? Math.max(1, rawCount) : 0,
+    errorDetails: details.slice(0, 10),
+    isRecovered,
+  };
+}
+
 function buildDynamicEdges(run: RunState, tiers: HarnessAgentNode[][], locale: UiLocale): GraphEdge[] {
   const agents = run.agents || [];
   const byId = new Map(agents.map((a) => [a.id, a]));
+  const errInfoMap = new Map(agents.map((a) => [a.id, getNodeErrorInfo(run, a)]));
+  const effectiveStatus = (node: HarnessAgentNode): HarnessAgentNode["status"] => {
+    const info = errInfoMap.get(node.id);
+    if (info?.isRecovered && (node.status === "failed" || node.status === "needs_coordinator")) {
+      return "completed";
+    }
+    return node.status;
+  };
   const edges: GraphEdge[] = [];
   const posInTier = new Map<string, { tierIdx: number; colIdx: number; totalCols: number }>();
 
@@ -225,10 +320,11 @@ function buildDynamicEdges(run: RunState, tiers: HarnessAgentNode[][], locale: U
       if (realDeps.length > 0) {
         for (const depId of realDeps) {
           const depNode = byId.get(depId)!;
+          const depEff = effectiveStatus(depNode);
           const type: GraphEdge["type"] =
-            depNode.status === "completed"
+            depEff === "completed"
               ? "flow"
-              : depNode.status === "failed" || depNode.status === "needs_coordinator"
+              : depEff === "failed" || depEff === "needs_coordinator"
               ? "error"
               : "pending";
           const label =
@@ -249,10 +345,11 @@ function buildDynamicEdges(run: RunState, tiers: HarnessAgentNode[][], locale: U
         }
       } else if (prevRow && prevRow.length > 0) {
         for (const src of prevRow.slice(0, 4)) {
+          const srcEff = effectiveStatus(src);
           const type: GraphEdge["type"] =
-            src.status === "completed"
+            srcEff === "completed"
               ? "flow"
-              : src.status === "failed" || src.status === "needs_coordinator"
+              : srcEff === "failed" || srcEff === "needs_coordinator"
               ? "error"
               : "pending";
           addFlow(src.id, node.id, type);
@@ -263,7 +360,8 @@ function buildDynamicEdges(run: RunState, tiers: HarnessAgentNode[][], locale: U
 
   // Hub edges between Tech Lead and active / failed / needs_coordinator / last-tier completed nodes
   for (const node of agents) {
-    if (node.status === "running") {
+    const nodeEff = effectiveStatus(node);
+    if (nodeEff === "running") {
       edges.push({
         from: LEAD_NODE_ID,
         to: node.id,
@@ -272,14 +370,14 @@ function buildDynamicEdges(run: RunState, tiers: HarnessAgentNode[][], locale: U
         label: locale === "vi" ? "↓ Chỉ thị" : locale === "ja" ? "↓ 指示" : "↓ Run",
         anim: true,
       });
-    } else if (node.status === "failed" || node.status === "needs_coordinator") {
+    } else if (nodeEff === "failed" || nodeEff === "needs_coordinator") {
       edges.push({
         from: node.id,
         to: LEAD_NODE_ID,
         type: "error",
         lane: laneFor(node.id, false),
         label:
-          node.status === "needs_coordinator"
+          nodeEff === "needs_coordinator"
             ? locale === "vi"
               ? "! Duyệt"
               : locale === "ja"
@@ -291,7 +389,7 @@ function buildDynamicEdges(run: RunState, tiers: HarnessAgentNode[][], locale: U
             ? "✕ 失敗"
             : "✕ Err",
       });
-    } else if (node.status === "completed") {
+    } else if (nodeEff === "completed") {
       const pos = posInTier.get(node.id);
       const isKeyMilestone =
         node.role === "spec_writer" ||
@@ -763,17 +861,22 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       </button>`;
   }
 
-  function buildAgentNodeHtml(node: HarnessAgentNode, locale: UiLocale): string {
-    const st = nodeStatusClass(node.status);
+  function buildAgentNodeHtml(run: RunState, node: HarnessAgentNode, locale: UiLocale): string {
+    const errInfo = getNodeErrorInfo(run, node);
+    const displayStatus: HarnessAgentNode["status"] =
+      errInfo.isRecovered && (node.status === "failed" || node.status === "needs_coordinator")
+        ? "completed"
+        : node.status;
+    const st = nodeStatusClass(displayStatus);
     const isSel = selectedNodeId === node.id;
-    const isNodeRunning = node.status === "running";
+    const isNodeRunning = displayStatus === "running";
     const stIco = isNodeRunning
       ? `<span class="h-spinner"></span>`
-      : node.status === "completed"
+      : displayStatus === "completed"
       ? SVG.check
-      : node.status === "failed" || node.status === "needs_coordinator"
+      : displayStatus === "failed" || displayStatus === "needs_coordinator"
       ? SVG.cross
-      : node.status === "stopped"
+      : displayStatus === "stopped"
       ? SVG.stop
       : SVG.circle;
     const roleLabel = t(locale, getRoleLabelKey(node.role));
@@ -781,9 +884,20 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const cmdText =
       node.currentActivity ||
       (node.dependsOn.length > 0 ? t(locale, "harnessWaitsFor", { deps: node.dependsOn.join(", ") }) : node.title || "-");
+    const errBadgeTitle =
+      locale === "vi"
+        ? `${errInfo.errorCount} lỗi/vấn đề (nhấn để xem chi tiết)`
+        : locale === "ja"
+        ? `${errInfo.errorCount} 件のエラー・問題（クリックして詳細表示）`
+        : `${errInfo.errorCount} error(s)/issue(s) (click for details)`;
+    const errBadgeHtml =
+      errInfo.isRecovered && errInfo.errorCount > 0
+        ? `<span class="h-node-err-badge" title="${escapeHtml(errBadgeTitle)}">${errInfo.errorCount}</span>`
+        : "";
 
     return `
       <button type="button" class="h-node-box st-${st}${isSel ? " is-selected" : ""}" data-h-node="${escapeHtml(node.id)}" aria-expanded="${isSel ? "true" : "false"}">
+        ${errBadgeHtml}
         <span class="h-person-ico">${SVG.personWorker}</span>
         <span class="h-node-body">
           <span class="h-node-top">
@@ -831,9 +945,31 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const resultText = effectiveLead
       ? run.lastError || getCoordinatorStatusLine(run, locale)
       : selAgent.resultSummary || selAgent.currentActivity || "-";
+    const selErrInfo = !effectiveLead && selAgent ? getNodeErrorInfo(run, selAgent) : null;
     const isErrResult = effectiveLead
       ? Boolean(run.lastError) || run.stage === "FAILED"
-      : selAgent.status === "failed" || selAgent.status === "needs_coordinator";
+      : !selErrInfo?.isRecovered && (selAgent.status === "failed" || selAgent.status === "needs_coordinator");
+    const errHeading = selErrInfo
+      ? locale === "vi"
+        ? `Lỗi / vấn đề đã ghi nhận (${selErrInfo.errorCount})`
+        : locale === "ja"
+        ? `記録されたエラー・問題 (${selErrInfo.errorCount})`
+        : `Recorded errors / issues (${selErrInfo.errorCount})`
+      : "";
+    const recoveredTag = selErrInfo?.isRecovered
+      ? `<span class="h-insp-err-tag">${escapeHtml(
+          locale === "vi" ? "Đã vượt qua" : locale === "ja" ? "解消済" : "Recovered"
+        )}</span>`
+      : "";
+    const errorsBoxHtml =
+      selErrInfo && selErrInfo.errorDetails.length > 0
+        ? `<div class="h-insp-errors${selErrInfo.isRecovered ? " is-recovered" : ""}">
+            <div class="h-insp-err-head"><span>${escapeHtml(errHeading)}</span>${recoveredTag}</div>
+            <div class="h-insp-err-list">
+              ${selErrInfo.errorDetails.map((line) => `<div class="h-insp-err-item">• ${escapeHtml(line)}</div>`).join("")}
+            </div>
+          </div>`
+        : "";
 
     const logFilterKey = effectiveLead ? "LEAD" : selAgent.id;
     const toolsHtml = effectiveLead
@@ -899,6 +1035,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
             <div class="h-io-val" title="${escapeHtml(resultText)}">${escapeHtml(resultText)}</div>
           </div>
         </div>
+        ${errorsBoxHtml}
         ${evidenceHtml}
         <div class="h-insp-tools">${toolsHtml}</div>
         <div class="h-insp-foot">
@@ -1249,7 +1386,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
                   .map((row) => {
                     const cls = row.length === 1 ? "is-center" : row.length === 2 ? "is-two" : "is-multi";
                     const waveLbl = row[0]?.waveLabel;
-                    return `<div class="h-tier-group">${waveLbl ? `<div class="h-tier-label">${escapeHtml(waveLbl)}</div>` : ""}<div class="h-tier-row ${cls}">${row.map((n) => buildAgentNodeHtml(n, locale)).join("")}</div></div>`;
+                    return `<div class="h-tier-group">${waveLbl ? `<div class="h-tier-label">${escapeHtml(waveLbl)}</div>` : ""}<div class="h-tier-row ${cls}">${row.map((n) => buildAgentNodeHtml(run, n, locale)).join("")}</div></div>`;
                   })
                   .join("")}
               </div>

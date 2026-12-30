@@ -355,7 +355,7 @@ describe("specValidator & DAG scheduling", () => {
     assert.equal(effSmall.maxReviewRounds, 1);
     assert.equal(effSmall.suggestedTasks.length, 1);
 
-    // 2) Guardrail: AI says small, but spec has high-risk assumption -> upgraded to medium
+    // 2) Guardrail: AI says small, but spec has high-risk assumption -> upgraded to medium with 2 review rounds
     const riskySpec = {
       ...smallSpec,
       assumptions: [{ id: "AS1", text: "May break auth", risk: "high", confirmedByUser: false }],
@@ -365,6 +365,78 @@ describe("specValidator & DAG scheduling", () => {
     assert.equal(effRisky.overriddenByGuardrail, true);
     assert.equal(effRisky.skipSpecReview, false);
     assert.equal(effRisky.skipFinalAcceptor, false);
+    assert.equal(effRisky.maxReviewRounds, 2);
+
+    // 2b) isTransientApiErrorText identifies transient 404/5xx/network errors without catching normal errors
+    const { isTransientApiErrorText } = await loadBundledModule("src/orchestrator/workerRunner.ts");
+    assert.equal(isTransientApiErrorText("NOT_FOUND (code 404): Requested entity was not found."), true);
+    assert.equal(isTransientApiErrorText("HTTP 503 Service Unavailable"), true);
+    assert.equal(isTransientApiErrorText("read ECONNRESET"), true);
+    assert.equal(isTransientApiErrorText("HTTP 429 RESOURCE_EXHAUSTED"), false);
+    assert.equal(isTransientApiErrorText("TypeError: Cannot read properties of undefined"), false);
+
+    // 2c) isGitStatusOnlyPreExistingDirty prevents false deadlock on untouched user-dirty files
+    const { isGitStatusOnlyPreExistingDirty } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    assert.deepEqual(
+      isGitStatusOnlyPreExistingDirty(
+        "git status --porcelain -- CPacker",
+        "M CPacker/app/(admin)/admin/cms_shell.tsx\n",
+        ["RESEARCH.md", "demo/sim_lab_redesign_demo.html"]
+      ),
+      { onlyPreExisting: true, reportedFiles: ["CPacker/app/(admin)/admin/cms_shell.tsx"] }
+    );
+    assert.equal(
+      isGitStatusOnlyPreExistingDirty(
+        "git status --porcelain -- CPacker",
+        "M RESEARCH.md\n",
+        ["RESEARCH.md"]
+      ).onlyPreExisting,
+      false
+    );
+    // Reject non-path English sentences (e.g. from a chained command) and match untracked directories
+    assert.equal(
+      isGitStatusOnlyPreExistingDirty(
+        "git status --porcelain; npm test",
+        "A test failed\n",
+        ["src/a.ts"]
+      ).onlyPreExisting,
+      false
+    );
+    assert.equal(
+      isGitStatusOnlyPreExistingDirty(
+        "git status --porcelain -- demo",
+        "?? demo/\n",
+        ["demo/sim_lab_redesign_demo.html"]
+      ).onlyPreExisting,
+      false
+    );
+
+    // 2d) validateSpec rejects brittle raw git status command ACs at Step 0
+    const { validateSpec } = await loadBundledModule("src/orchestrator/specValidator.ts");
+    const wsGit = fs.mkdtempSync(path.join(os.tmpdir(), "agy-git-ac-"));
+    try {
+      fs.writeFileSync(path.join(wsGit, "a.ts"), "export {};\n", "utf8");
+      const gitAcIssues = validateSpec(
+        {
+          ...smallSpec,
+          requirements: [
+            {
+              id: "R1",
+              text: "No edits",
+              priority: "must",
+              changeLocations: [{ path: "a.ts", kind: "modify" }],
+              acceptance: [
+                { id: "R1-A1", how: "command", check: "git status --porcelain -- a.ts", expect: "empty" },
+              ],
+            },
+          ],
+        },
+        wsGit
+      );
+      assert.ok(gitAcIssues.some((i) => i.code === "BRITTLE_GIT_STATUS_AC"));
+    } finally {
+      fs.rmSync(wsGit, { recursive: true, force: true });
+    }
 
     // 3) Guardrail: AI says medium, but 6 requirements -> upgraded to large
     const largeSpec = {

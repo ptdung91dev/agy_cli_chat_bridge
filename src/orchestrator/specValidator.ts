@@ -164,7 +164,7 @@ export function resolveEffectiveComplexity(
     tier === "small"
       ? 1
       : tier === "medium"
-      ? Math.max(1, Math.min(2, ai?.suggestedMaxReviewRounds ?? 2))
+      ? 2
       : Math.max(2, Math.min(3, ai?.suggestedMaxReviewRounds ?? 3));
 
   const reason =
@@ -227,6 +227,12 @@ export function validateSpec(spec: RunSpec, workspaceRoot: string): SpecValidati
           issues.push({
             code: "INCOMPLETE_AC",
             message: `AC '${ac.id}' is missing check or expect.`,
+          });
+        } else if (ac.how === "command" && /\bgit\s+status\b/i.test(ac.check)) {
+          issues.push({
+            code: "BRITTLE_GIT_STATUS_AC",
+            message: `AC '${ac.id}' uses raw 'git status', which fails on pre-existing user changes; verify only files created or modified by this run.`,
+            path: ac.check,
           });
         }
       }

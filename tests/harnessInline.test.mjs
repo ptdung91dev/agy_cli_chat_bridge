@@ -754,4 +754,104 @@ describe("Harness inline chat integration & live events", () => {
     assert.match(src, /selectedNodeId\s*=\s*selectedNodeId\s*===\s*id\s*\?\s*null\s*:\s*id;/);
     assert.match(src, /selectedNodeId\s*!==\s*null\s*&&\s*selectedNodeId\s*!==\s*LEAD_NODE_ID/);
   });
+
+  it("tracks recovered node error badges, inspector error details, and bounded auto-continue rules", async () => {
+    const hpSrc = fs.readFileSync(path.resolve("webview/harnessPanel.ts"), "utf8");
+    assert.match(hpSrc, /h-node-err-badge/);
+    assert.match(hpSrc, /h-insp-errors/);
+    assert.match(hpSrc, /function getNodeErrorInfo/);
+
+    const { DagScheduler } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-recover-test-"));
+    try {
+      const sched = new DagScheduler({ workspaceRoot: root });
+      const state = {
+        runId: "run-recover-1",
+        workspaceRoot: root,
+        originalRequest: "test",
+        flowTier: "medium",
+        stage: "FAILED",
+        lastError: "fix-r2: Worker returned BLOCKED status",
+        autoContinueAttempts: 0,
+        agents: [
+          {
+            id: "verify",
+            role: "tester",
+            title: "Verify",
+            waveIndex: 80,
+            status: "failed",
+            dependsOn: [],
+            ownedPaths: ["read-only"],
+            tokens: 0,
+            tools: [],
+          },
+          {
+            id: "review-r1",
+            role: "code_reviewer",
+            title: "Review r1",
+            waveIndex: 100,
+            status: "completed",
+            dependsOn: [],
+            ownedPaths: ["read-only"],
+            tokens: 0,
+            tools: [],
+          },
+        ],
+        milestones: [],
+        tasks: [],
+        reviewRound: 1,
+        maxReviewRounds: 2,
+        specRound: 1,
+        evidence: [],
+        escalations: [],
+        touchedFiles: [],
+        usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      sched.recordAgentError(state, "verify", "[R4-A1] (exit=1): cms_shell.tsx");
+      sched.markPriorFailedNodesRecovered(state, 100);
+      assert.equal(state.agents[0].errorCount, 1);
+      assert.deepEqual(state.agents[0].errorDetails, ["[R4-A1] (exit=1): cms_shell.tsx"]);
+      assert.equal(state.agents[0].recovered, true);
+
+      // Re-failing the same node must clear recovered=false so UI shows it as failed again
+      sched.finishAgent(state, "verify", "failed", 0, "Still failing");
+      assert.equal(state.agents[0].recovered, false);
+      assert.equal(state.agents[0].errorCount, 2);
+      sched.markPriorFailedNodesRecovered(state, 100);
+      assert.equal(state.agents[0].recovered, true);
+
+      // Recoverable FAILED -> auto-continue allowed
+      assert.equal(sched.canAutoContinueState(state), true);
+
+      // Max 2 auto-continues reached -> stop
+      state.autoContinueAttempts = 2;
+      assert.equal(sched.canAutoContinueState(state), false);
+
+      // Scope/security violation -> NEVER auto-continue
+      state.autoContinueAttempts = 0;
+      state.lastError = "Task 'T1' modified out-of-scope file(s): .env";
+      assert.equal(sched.canAutoContinueState(state), false);
+
+      // WAITING_USER with max_rounds -> auto-continue allowed
+      state.stage = "WAITING_USER";
+      state.lastError = undefined;
+      state.escalations = [{ id: "esc-rev-1", runId: state.runId, kind: "max_rounds", title: "limit", message: "m", options: [], createdAt: new Date().toISOString(), resolved: false }];
+      assert.equal(sched.canAutoContinueState(state), true);
+
+      // WAITING_USER with rule_violation -> NEVER auto-continue
+      state.escalations = [{ id: "esc-rule-1", runId: state.runId, kind: "rule_violation", title: "rule", message: "m", options: [], createdAt: new Date().toISOString(), resolved: false }];
+      assert.equal(sched.canAutoContinueState(state), false);
+
+      // PAUSED_QUOTA / STOPPED -> NEVER auto-continue
+      state.stage = "PAUSED_QUOTA";
+      assert.equal(sched.canAutoContinueState(state), false);
+      state.stage = "STOPPED";
+      assert.equal(sched.canAutoContinueState(state), false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

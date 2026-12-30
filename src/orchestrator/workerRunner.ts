@@ -79,6 +79,12 @@ function isQuotaErrorText(text: string): boolean {
   );
 }
 
+export function isTransientApiErrorText(text: string): boolean {
+  return /\b(?:not_found|requested\s+entity\s+was\s+not\s+found|code\s*404|http\s*404|unavailable|code\s*503|http\s*503|bad\s+gateway|code\s*502|http\s*502|gateway\s+timeout|code\s*504|http\s*504|internal\s+error|code\s*500|http\s*500|deadline_exceeded|econnreset|etimedout|connection\s+reset|stream\s+(?:interrupted|error|closed)|temporarily\s+unavailable)\b/i.test(
+    text || ""
+  );
+}
+
 /**
  * Safely parse a raw JSON object or a fenced ```json ... ``` block returned in plain text
  * when a CLI exits 0 with --json-schema but omits `structured_output`.
@@ -120,6 +126,9 @@ export function tryParseJsonFallback(rawResponse: string): Record<string, unknow
  */
 export class WorkerRunner {
   private activeProcs = new Map<string, ChildProcess>();
+  private pendingKeys = new Set<string>();
+  private cancelledKeys = new Set<string>();
+  private disposed = false;
   private exitHookBound = false;
   private readonly onProcessExit = () => this.killAllSync();
 
@@ -131,6 +140,7 @@ export class WorkerRunner {
   }
 
   dispose(): void {
+    this.disposed = true;
     if (this.exitHookBound) {
       process.off("exit", this.onProcessExit);
       this.exitHookBound = false;
@@ -139,6 +149,51 @@ export class WorkerRunner {
   }
 
   async run(options: WorkerInvocationOptions): Promise<WorkerExecutionResult> {
+    const procKey = `${options.runId}::${options.taskId}`;
+    this.cancelledKeys.delete(procKey);
+    this.pendingKeys.add(procKey);
+    try {
+      const first = await this.runOnce(options);
+      const shouldRetry =
+        !this.disposed &&
+        !this.cancelledKeys.has(procKey) &&
+        !first.quotaExceeded &&
+        !first.timedOut &&
+        !first.structuredOutput &&
+        (first.exitCode !== 0 || Boolean(first.error)) &&
+        isTransientApiErrorText(first.error || "");
+
+      if (!shouldRetry) {
+        return first;
+      }
+
+      await new Promise((r) => setTimeout(r, 1500));
+      if (this.disposed || this.cancelledKeys.has(procKey)) {
+        return first;
+      }
+
+      // Retry once on a fresh conversation (avoids re-hitting stale/404 server-side session state)
+      const second = await this.runOnce({
+        ...options,
+        resumeConversationId: undefined,
+      });
+      return {
+        ...second,
+        usage: {
+          inputTokens: first.usage.inputTokens + second.usage.inputTokens,
+          outputTokens: first.usage.outputTokens + second.usage.outputTokens,
+          cachedReadTokens: first.usage.cachedReadTokens + second.usage.cachedReadTokens,
+          thoughtTokens: first.usage.thoughtTokens + second.usage.thoughtTokens,
+          totalTokens: first.usage.totalTokens + second.usage.totalTokens,
+        },
+      };
+    } finally {
+      this.pendingKeys.delete(procKey);
+      this.cancelledKeys.delete(procKey);
+    }
+  }
+
+  private async runOnce(options: WorkerInvocationOptions): Promise<WorkerExecutionResult> {
     const resolved = resolveAgyCliCommand(options.configuredCliPath);
     const args: string[] = [
       "-p",
@@ -426,9 +481,15 @@ export class WorkerRunner {
 
   async killAllForRun(runId: string): Promise<number> {
     const prefix = `${runId}::`;
+    for (const pk of this.pendingKeys) {
+      if (pk.startsWith(prefix)) {
+        this.cancelledKeys.add(pk);
+      }
+    }
     const kills: Promise<void>[] = [];
     for (const [k, proc] of this.activeProcs.entries()) {
       if (k.startsWith(prefix)) {
+        this.cancelledKeys.add(k);
         const pid = proc.pid;
         this.activeProcs.delete(k);
         if (pid) {
@@ -442,6 +503,7 @@ export class WorkerRunner {
 
   killAllSync(): void {
     for (const [k, proc] of this.activeProcs.entries()) {
+      this.cancelledKeys.add(k);
       const pid = proc.pid;
       this.activeProcs.delete(k);
       if (pid) {
@@ -452,6 +514,7 @@ export class WorkerRunner {
 
   async killSingleTask(runId: string, taskId: string): Promise<boolean> {
     const procKey = `${runId}::${taskId}`;
+    this.cancelledKeys.add(procKey);
     const proc = this.activeProcs.get(procKey);
     if (!proc) return false;
     const pid = proc.pid;

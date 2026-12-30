@@ -293,6 +293,9 @@ export interface HarnessAgentNode {
   startedAt?: string;
   finishedAt?: string;
   tools: HarnessToolEntry[];
+  errorCount?: number;
+  errorDetails?: string[];
+  recovered?: boolean;
 }
 
 export interface HarnessMilestoneEvent {
@@ -344,6 +347,7 @@ export interface RunState {
   pausedUntil?: string;
   activeElapsedMs?: number;
   activeSegmentStartedAt?: number;
+  autoContinueAttempts?: number;
   createdAt: string;
   updatedAt: string;
 }

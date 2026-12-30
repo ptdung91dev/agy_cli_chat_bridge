@@ -968,8 +968,10 @@ export class GeminiChatViewProvider
         this.updatePhase("starting", t(this.getUiLocale(), "bootStep1"));
         const config = vscode.workspace.getConfiguration("geminiCliChat");
         const cliPath = config.get<string>("cliPath", "");
-        const defaultApprovalMode = config.get<string>("defaultApprovalMode", "accept-edits");
-        const skipPermissions = config.get<boolean>("dangerouslySkipPermissions", false);
+        const defaultApprovalMode = config.get<string>("defaultApprovalMode", "auto");
+        const skipPermissions =
+          config.get<boolean>("dangerouslySkipPermissions", false) ||
+          isNoQuestionApprovalMode(defaultApprovalMode);
         const resolved = resolveGeminiCliCommand(
           cliPath,
           process.env,

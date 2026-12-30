@@ -796,6 +796,59 @@ export function formatRunAttachmentsBlock(attachments?: RunAttachmentRef[]): str
 }
 
 /**
+ * Returns true if a failing `git status` command AC reported ONLY files that were
+ * NOT touched by this run (i.e. pre-existing user changes in the working tree).
+ */
+export function isGitStatusOnlyPreExistingDirty(
+  acCheck: string,
+  output: string,
+  touchedFiles: string[]
+): { onlyPreExisting: boolean; reportedFiles: string[] } {
+  if (!/\bgit\s+status\b[^;&|]*(?:--porcelain|--short|\s-s\b)/i.test(acCheck)) {
+    return { onlyPreExisting: false, reportedFiles: [] };
+  }
+  const lines = String(output || "")
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0 && !l.startsWith("warning:"));
+  const reportedFiles: string[] = [];
+  for (const line of lines) {
+    const m = line.match(/^\s*[MADRCU?!]{1,2}\s+(.+)$/);
+    if (!m) {
+      return { onlyPreExisting: false, reportedFiles: [] };
+    }
+    const parts = m[1].includes(" -> ") ? m[1].split(" -> ") : [m[1]];
+    for (const part of parts) {
+      const trimmed = part.trim();
+      const isQuoted = /^".*"$/.test(trimmed);
+      const cleaned = trimmed.replace(/^"|"$/g, "").replace(/\\/g, "/").replace(/^\.\//, "");
+      if (!cleaned) continue;
+      // Reject unquoted multi-word non-path text (e.g. "A test failed" from a chained command)
+      if (!isQuoted && /\s/.test(cleaned) && !/[/.]/.test(cleaned)) {
+        return { onlyPreExisting: false, reportedFiles: [] };
+      }
+      reportedFiles.push(cleaned);
+    }
+  }
+  if (reportedFiles.length === 0) {
+    return { onlyPreExisting: false, reportedFiles: [] };
+  }
+  const touchedSet = new Set(
+    touchedFiles.map((f) => f.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase())
+  );
+  const touchesAnyRunFile = reportedFiles.some((f) => {
+    const lower = f.toLowerCase();
+    if (touchedSet.has(lower)) return true;
+    const dirPrefix = lower.endsWith("/") ? lower : `${lower}/`;
+    for (const t of touchedSet) {
+      if (t.startsWith(dirPrefix)) return true;
+    }
+    return false;
+  });
+  return { onlyPreExisting: !touchesAnyRunFile, reportedFiles };
+}
+
+/**
  * Deterministic G0 -> G9 Orchestrator Scheduler (v2.1).
  * Persists all state atomically to `.agy-run/<runId>/state.json` so long-running tasks
  * survive reloads, crashes, and quota pauses.
@@ -929,12 +982,76 @@ export class DagScheduler {
       if (info.status === "running") {
         node.finishedAt = undefined;
         node.pid = undefined;
+        node.recovered = false;
         if (prevStatus !== "running" || !node.startedAt) {
           node.startedAt = new Date().toISOString();
         }
       }
     }
     return node;
+  }
+
+  private recordAgentError(state: RunState, id: string, message: string): void {
+    const clean = String(message || "").trim();
+    if (!clean) return;
+    const node = state.agents?.find((a) => a.id === id);
+    if (!node) return;
+    node.errorDetails = Array.isArray(node.errorDetails) ? node.errorDetails : [];
+    const clipped = clean.slice(0, 600);
+    if (!node.errorDetails.includes(clipped)) {
+      node.errorDetails.push(clipped);
+      if (node.errorDetails.length > 10) {
+        node.errorDetails.splice(0, node.errorDetails.length - 10);
+      }
+    }
+    node.errorCount = Math.max(node.errorCount ?? 0, node.errorDetails.length);
+  }
+
+  private markPriorFailedNodesRecovered(state: RunState, beforeWaveIndex?: number): void {
+    for (const node of state.agents || []) {
+      if (beforeWaveIndex !== undefined && node.waveIndex >= beforeWaveIndex) continue;
+      if (node.status === "failed" || node.status === "needs_coordinator") {
+        node.recovered = true;
+        if (!node.errorCount) {
+          node.errorCount = Math.max(1, node.errorDetails?.length ?? 1);
+        }
+      }
+    }
+  }
+
+  private canAutoContinueState(state: RunState): boolean {
+    if (this.isStopped(state.runId)) return false;
+    const isTurbo = this.isTurboMode();
+    const maxAuto = isTurbo ? 4 : 2;
+    if ((state.autoContinueAttempts ?? 0) >= maxAuto) return false;
+    if (state.stage === "FAILED") {
+      const err = String(state.lastError || "");
+      // Never auto-continue past scope/security/lease violations
+      if (/out-of-scope|ngoài phạm vi|許可範囲外|acquire canonical path lease|khóa phạm vi|パスロック/i.test(err)) {
+        return false;
+      }
+      return true;
+    }
+    if (state.stage === "WAITING_USER") {
+      const unresolved = (state.escalations || []).filter((e) => !e.resolved);
+      if (unresolved.length === 0) return false;
+      // Never auto-continue past hard safety rules or explicit user questions
+      if (unresolved.some((e) => e.kind === "rule_violation" || e.kind === "open_questions")) {
+        return false;
+      }
+      if (unresolved.every((e) => e.kind === "max_rounds")) {
+        return true;
+      }
+      // In Turbo mode, also auto-continue review/acceptance revision loops (esc-acc-*)
+      if (
+        isTurbo &&
+        unresolved.every((e) => e.kind === "max_rounds" || e.id.startsWith("esc-acc-"))
+      ) {
+        return true;
+      }
+      return false;
+    }
+    return false;
   }
 
   private finishAgent(
@@ -955,6 +1072,15 @@ export class DagScheduler {
     if (currentActivity !== undefined) {
       node.currentActivity = currentActivity;
       node.resultSummary = currentActivity.slice(0, 180);
+    }
+    if (status === "failed" || status === "needs_coordinator") {
+      node.recovered = false;
+      if (currentActivity) {
+        this.recordAgentError(state, id, currentActivity);
+      }
+    }
+    if (status === "completed") {
+      node.recovered = (node.errorCount ?? 0) > 0 ? true : node.recovered;
     }
     const stillRunning = state.agents?.some((a) => a.status === "running");
     if (!stillRunning) {
@@ -1852,57 +1978,112 @@ export class DagScheduler {
 
     const task = (async (): Promise<RunState> => {
       try {
-        // G1: Grounded Research & Executable Spec (Step 0)
-        if (!state.specHash || !state.spec) {
-          if (!this.checkCircuitBreakers(state)) return state;
-          this.setStage(state, "G1_SPEC");
-          const ok = await this.runSpecStage(state, workerModel, reviewerModel);
-          if (!ok) return state;
+        let prevAutoContinueErr = "";
+        const maxAuto = this.isTurboMode() ? 4 : 2;
+        for (let attempt = 0; attempt <= maxAuto; attempt++) {
+          let stoppedMidway = false;
+
+          // G1: Grounded Research & Executable Spec (Step 0)
+          if (!stoppedMidway && (!state.specHash || !state.spec)) {
+            if (!this.checkCircuitBreakers(state)) return state;
+            this.setStage(state, "G1_SPEC");
+            const ok = await this.runSpecStage(state, workerModel, reviewerModel);
+            if (!ok) stoppedMidway = true;
+          }
+          if (!stoppedMidway && !this.checkCircuitBreakers(state)) return state;
+
+          // G2: Stack Skill Bootstrap / Refresh
+          if (!stoppedMidway) {
+            this.markPriorFailedNodesRecovered(state, 10);
+            this.setStage(state, "G2_SKILLS");
+            await this.options.callbacks?.onBeforeSkillsStage?.(state);
+            if (this.isStopped(state.runId)) return state;
+            if (!this.checkCircuitBreakers(state)) return state;
+          }
+
+          // G3: Plan -> DAG
+          if (!stoppedMidway && state.tasks.length === 0) {
+            this.setStage(state, "G3_PLAN");
+            const ok = await this.runPlanStage(state, reviewerModel);
+            if (!ok) stoppedMidway = true;
+          }
+          if (!stoppedMidway && !this.checkCircuitBreakers(state)) return state;
+
+          // G4 + G5: Execute waves with Lease + Snapshot + 2-tier audit
+          if (!stoppedMidway) {
+            this.markPriorFailedNodesRecovered(state, 20);
+            this.setStage(state, "G5_EXECUTE");
+            const execOk = await this.runWavesStage(state, workerModel);
+            if (!execOk) stoppedMidway = true;
+          }
+          if (!stoppedMidway && !this.checkCircuitBreakers(state)) return state;
+
+          // G6: Integration Verification Barrier
+          if (!stoppedMidway) {
+            this.markPriorFailedNodesRecovered(state, 80);
+            this.setStage(state, "G6_INTEGRATE");
+            await this.runAcceptanceChecks(state);
+            if (this.isStopped(state.runId)) return state;
+          }
+
+          // G7: Convergent Multi-Lens Code Review
+          if (!stoppedMidway) {
+            if (!this.checkCircuitBreakers(state)) return state;
+            this.setStage(state, "G7_REVIEW");
+            const revOk = await this.runReviewStage(state, workerModel, reviewerModel);
+            if (!revOk) stoppedMidway = true;
+          }
+          if (!stoppedMidway && !this.checkCircuitBreakers(state)) return state;
+
+          // G8: 3-Tier Final Acceptance
+          if (!stoppedMidway) {
+            this.markPriorFailedNodesRecovered(state, 900);
+            this.setStage(state, "G8_ACCEPT");
+            const accOk = await this.runFinalAcceptanceStage(state, reviewerModel);
+            if (!accOk) stoppedMidway = true;
+          }
+
+          if (!stoppedMidway) {
+            // G9: Retrospective
+            this.markPriorFailedNodesRecovered(state);
+            this.setStage(state, "G9_RETROSPECT");
+            await this.options.callbacks?.onRetrospective?.(state);
+            this.setStage(state, "COMPLETED");
+            this.appendLedger(state.runId, "Run COMPLETED.");
+            return state;
+          }
+
+          // Auto-continue bounded recoverable stops so users don't have to click Resume manually
+          // (stop immediately if the exact same deterministic error repeats to avoid useless loops)
+          const curErr = String(state.lastError || "").trim();
+          if (curErr && prevAutoContinueErr && curErr === prevAutoContinueErr) {
+            this.appendLedger(state.runId, `Auto-continue stopped: identical error repeated (${curErr.slice(0, 120)}).`);
+            return state;
+          }
+          if (!this.canAutoContinueState(state) || !this.checkCircuitBreakers(state)) {
+            return state;
+          }
+          prevAutoContinueErr = curErr;
+          state.autoContinueAttempts = (state.autoContinueAttempts ?? 0) + 1;
+          for (const esc of state.escalations || []) {
+            if (!esc.resolved && (esc.kind === "max_rounds" || (this.isTurboMode() && esc.id.startsWith("esc-acc-")))) {
+              esc.resolved = true;
+              esc.resolution = `Auto-continue (${state.autoContinueAttempts}/${maxAuto})`;
+            }
+          }
+          this.markPriorFailedNodesRecovered(state);
+          this.reconcileStateForContinue(state);
+          state.lastError = undefined;
+          const autoMsg = this.escCopy(
+            `Auto-continuing (${state.autoContinueAttempts}/${maxAuto}) after recoverable error...`,
+            `Tự động tiếp tục (${state.autoContinueAttempts}/${maxAuto}) sau lỗi có thể khắc phục...`,
+            `復旧可能なエラーのため自動続行します (${state.autoContinueAttempts}/${maxAuto})...`
+          );
+          this.recordMilestone(state, "warn", autoMsg);
+          this.recordActivity(state, "coordinator", "info", autoMsg, "active", true);
+          this.appendLedger(state.runId, `Auto-continue attempt ${state.autoContinueAttempts}/${maxAuto} triggered.`);
+          this.saveState(state);
         }
-        if (!this.checkCircuitBreakers(state)) return state;
-
-        // G2: Stack Skill Bootstrap / Refresh
-        this.setStage(state, "G2_SKILLS");
-        await this.options.callbacks?.onBeforeSkillsStage?.(state);
-        if (this.isStopped(state.runId)) return state;
-        if (!this.checkCircuitBreakers(state)) return state;
-
-        // G3: Plan -> DAG
-        if (state.tasks.length === 0) {
-          this.setStage(state, "G3_PLAN");
-          const ok = await this.runPlanStage(state, reviewerModel);
-          if (!ok) return state;
-        }
-        if (!this.checkCircuitBreakers(state)) return state;
-
-        // G4 + G5: Execute waves with Lease + Snapshot + 2-tier audit
-        this.setStage(state, "G5_EXECUTE");
-        const execOk = await this.runWavesStage(state, workerModel);
-        if (!execOk) return state;
-        if (!this.checkCircuitBreakers(state)) return state;
-
-        // G6: Integration Verification Barrier
-        this.setStage(state, "G6_INTEGRATE");
-        await this.runAcceptanceChecks(state);
-        if (this.isStopped(state.runId)) return state;
-
-        // G7: Convergent Multi-Lens Code Review
-        if (!this.checkCircuitBreakers(state)) return state;
-        this.setStage(state, "G7_REVIEW");
-        const revOk = await this.runReviewStage(state, workerModel, reviewerModel);
-        if (!revOk) return state;
-        if (!this.checkCircuitBreakers(state)) return state;
-
-        // G8: 3-Tier Final Acceptance
-        this.setStage(state, "G8_ACCEPT");
-        const accOk = await this.runFinalAcceptanceStage(state, reviewerModel);
-        if (!accOk) return state;
-
-        // G9: Retrospective
-        this.setStage(state, "G9_RETROSPECT");
-        await this.options.callbacks?.onRetrospective?.(state);
-        this.setStage(state, "COMPLETED");
-        this.appendLedger(state.runId, "Run COMPLETED.");
         return state;
       } catch (err) {
         state.lastError = err instanceof Error ? err.message : String(err);
@@ -2060,6 +2241,7 @@ export class DagScheduler {
             feedback ? `\nFix these issues from previous round:\n${feedback}` : "",
             `\nRules: Do NOT modify source files. Only inspect real files in workspace and output the exact Spec JSON.`,
             `Auto-pick the best-fitting design/UI/tech option for this project and keep openQuestions EMPTY unless blocked by missing secrets/credentials or direct contradiction. Keep acceptance check commands short and Windows PowerShell 5.1-safe (use ';' instead of '&&' or '||').`,
+            `NEVER use raw 'git status' checks as acceptance criteria (the user may already have unrelated dirty files in the working tree); verify only files created or modified by this run.`,
             `SELF-ASSESS COMPLEXITY in 'complexity' based on the real files you inspected (NOT prompt length):`,
             `- tier 'small' (score 1-3): focused bug fix or small UI tweak touching 1-3 files with clear low risk -> set skipSpecReview=true, skipFinalAcceptor=true, suggestedMaxReviewRounds=1, and include 1-2 ready-to-run tasks in 'suggestedTasks' (with valid non-empty ownedPaths, forbiddenPaths, requirementIds, dependsOn, brief) so the separate Planner CLI can be skipped.`,
             `- tier 'medium' (score 4-6): moderate feature/multi-file change -> set skipSpecReview=false, suggestedMaxReviewRounds=2; you may still include 1-2 'suggestedTasks' with skipPlanner=true when decomposition is obvious.`,
@@ -2182,6 +2364,9 @@ export class DagScheduler {
       }
       if (issues.length > 0) {
         feedback = issues.map((i) => `- [${i.code}] ${i.message}`).join("\n");
+        for (const iss of issues) {
+          this.recordAgentError(state, specTaskId, `[${iss.code}] ${iss.message}`);
+        }
         this.finishAgent(state, specTaskId, "failed", res.usage.totalTokens, this.escCopy(`${issues.length} issue(s)`, `${issues.length} điểm cần sửa`, `要修正 ${issues.length} 件`));
         if (state.agents) {
           state.agents = state.agents.filter((a) => !(a.id === `spec-skeptic-r${round}` && a.status === "pending"));
@@ -2319,34 +2504,44 @@ export class DagScheduler {
           if (round < maxRounds) {
             continue;
           }
-          break;
-        }
-        const rawFindings = ((skepticRes.structuredOutput as { findings?: ReviewFinding[] })?.findings || []);
-        const { kept } = filterFindingsWithEvidence(rawFindings, this.options.workspaceRoot);
-        const blocking = kept.filter((f) => f.severity === "blocker" || f.severity === "major");
-        if (blocking.length > 0) {
-          feedback = blocking.map((f) => `- [${f.severity}] ${f.message} (evidence: ${f.evidence})`).join("\n");
-          this.finishAgent(
-            state,
-            skepticId,
-            round < maxRounds ? "completed" : "needs_coordinator",
-            skepticRes.usage.totalTokens,
-            this.escCopy(`${blocking.length} issue(s) to fix`, `${blocking.length} điểm cần sửa`, `要修正 ${blocking.length} 件`)
-          );
-          this.appendLedger(state.runId, `Spec round ${round} skeptic blocking findings: ${blocking.length}`);
-          if (round < maxRounds) {
-            this.recordActivity(state, skepticId, "info", `Skeptic flagged ${blocking.length} blocking issue(s), refining spec...`, "done", true);
-            continue;
-          }
           if (!this.isTurboMode()) {
             break;
           }
           this.appendLedger(
             state.runId,
-            `Turbo mode: proceeding past ${blocking.length} spec skeptic finding(s) at final round ${round}.`
+            `Turbo mode: proceeding with validated spec after skeptic error at final round ${round}: ${errMsg}`
           );
         } else {
-          this.finishAgent(state, skepticId, "completed", skepticRes.usage.totalTokens, this.escCopy("No critical issues", "Không có vấn đề", "問題なし"));
+          const rawFindings = ((skepticRes.structuredOutput as { findings?: ReviewFinding[] })?.findings || []);
+          const { kept } = filterFindingsWithEvidence(rawFindings, this.options.workspaceRoot);
+          const blocking = kept.filter((f) => f.severity === "blocker" || f.severity === "major");
+          if (blocking.length > 0) {
+            feedback = blocking.map((f) => `- [${f.severity}] ${f.message} (evidence: ${f.evidence})`).join("\n");
+            for (const bf of blocking) {
+              this.recordAgentError(state, skepticId, `[${bf.severity}] ${bf.file || ""}: ${bf.message}`);
+            }
+            this.finishAgent(
+              state,
+              skepticId,
+              round < maxRounds ? "completed" : "needs_coordinator",
+              skepticRes.usage.totalTokens,
+              this.escCopy(`${blocking.length} issue(s) to fix`, `${blocking.length} điểm cần sửa`, `要修正 ${blocking.length} 件`)
+            );
+            this.appendLedger(state.runId, `Spec round ${round} skeptic blocking findings: ${blocking.length}`);
+            if (round < maxRounds) {
+              this.recordActivity(state, skepticId, "info", `Skeptic flagged ${blocking.length} blocking issue(s), refining spec...`, "done", true);
+              continue;
+            }
+            if (!this.isTurboMode()) {
+              break;
+            }
+            this.appendLedger(
+              state.runId,
+              `Turbo mode: proceeding past ${blocking.length} spec skeptic finding(s) at final round ${round}.`
+            );
+          } else {
+            this.finishAgent(state, skepticId, "completed", skepticRes.usage.totalTokens, this.escCopy("No critical issues", "Không có vấn đề", "問題なし"));
+          }
         }
       }
 
@@ -2891,6 +3086,10 @@ export class DagScheduler {
           this.isTurboMode()
             ? "Turbo/No-question mode is active: do NOT pause or return NEEDS_COORDINATOR for routine choices; pick the best approach and finish the task."
             : "If blocked by a safety rule, do NOT retry: return status NEEDS_COORDINATOR with a concise user-friendly escalation."
+        }${
+          task.role === "fix"
+            ? "\nNOTE: If an old 'git status' check reports ONLY pre-existing dirty files NOT touched by this run, do NOT revert them and do NOT return BLOCKED solely because of them; the verifier ignores untouched pre-existing changes automatically."
+            : ""
         }\nIf a shell doneCheck fails due to quoting/PowerShell syntax, try at most 2 simple alternatives (e.g. Test-Path / read_file / npm test) and finish. Never loop retrying inline node -e commands.`,
       ].join("\n");
 
@@ -3026,7 +3225,7 @@ export class DagScheduler {
       }
 
       if (res.report?.status === "NEEDS_COORDINATOR") {
-        if (this.isTurboMode() && tState.attempts < 2) {
+        if (this.isTurboMode() && tState.attempts < 3) {
           const autoReason = res.report.escalation?.reason || res.report.summary || "Auto-approved";
           state.escalations.push({
             id: `esc-${task.id}-${Date.now()}`,
@@ -3288,26 +3487,52 @@ export class DagScheduler {
           })
         );
         if (this.isStopped(state.runId)) return;
+        let passed = result.exitCode === 0;
+        let outputSummary = result.output;
+        if (!passed) {
+          const gitCheck = isGitStatusOnlyPreExistingDirty(
+            ac.check,
+            result.output,
+            state.touchedFiles
+          );
+          if (gitCheck.onlyPreExisting) {
+            passed = true;
+            outputSummary = `PASS (ignored pre-existing user-dirty file(s) not touched by this run: ${gitCheck.reportedFiles.join(", ")})`;
+            this.appendLedger(
+              state.runId,
+              `AC '${ac.id}' passed after ignoring pre-existing dirty file(s): ${gitCheck.reportedFiles.join(", ")}`
+            );
+          }
+        }
         const ev: AcceptanceEvidence = {
           acId: ac.id,
           requirementId: req.id,
           how: ac.how,
-          passed: result.exitCode === 0,
-          exitCode: result.exitCode,
-          outputSummary: result.output,
+          passed,
+          exitCode: passed ? 0 : result.exitCode,
+          outputSummary,
           checkedAt: new Date().toISOString(),
         };
         evidence.push(ev);
         pushVerifyTool(ac.id, ac.check, ev.passed);
         const evPath = path.join(this.getRunDir(state.runId), "evidence", `${sanitizeArtifactId(ac.id)}.log`);
         fs.mkdirSync(path.dirname(evPath), { recursive: true });
-        fs.writeFileSync(evPath, `CMD: ${ac.check}\nEXIT: ${result.exitCode}\n\n${result.output}\n`, "utf8");
+        fs.writeFileSync(evPath, `CMD: ${ac.check}\nEXIT: ${ev.exitCode}\n\n${outputSummary}\n`, "utf8");
       }
     }
     state.evidence = evidence;
     if (verifyNode && !this.isStopped(state.runId)) {
-      const failedCount = evidence.filter((e) => !e.passed).length;
+      const failedItems = evidence.filter((e) => !e.passed);
+      const failedCount = failedItems.length;
       const passedCount = evidence.length - failedCount;
+      for (const fi of failedItems) {
+        const snippet = (fi.outputSummary || "").trim().slice(0, 320);
+        this.recordAgentError(
+          state,
+          "verify",
+          `[${fi.acId}] (exit=${fi.exitCode ?? 1})${snippet ? `: ${snippet}` : ""}`
+        );
+      }
       const summary = this.escCopy(
         `${passedCount}/${evidence.length} passed`,
         `Đạt ${passedCount}/${evidence.length}`,
@@ -3440,6 +3665,7 @@ export class DagScheduler {
           state.escalations.push({
             id: `esc-rev-${Date.now()}`,
             runId: state.runId,
+            taskId: revId,
             kind: "max_rounds",
             title: revFailTitle,
             message: errMsg,
@@ -3498,6 +3724,9 @@ export class DagScheduler {
       }
 
       if (round >= state.maxReviewRounds) {
+        for (const bf of blocking) {
+          this.recordAgentError(state, revId, `[${bf.severity}] ${bf.file || ""}: ${bf.message}`);
+        }
         this.finishAgent(
           state,
           revId,
@@ -3513,6 +3742,7 @@ export class DagScheduler {
         state.escalations.push({
           id: `esc-rev-${Date.now()}`,
           runId: state.runId,
+          taskId: revId,
           kind: "max_rounds",
           title: revLimitTitle,
           message: blocking.map((b) => `- [${b.severity}] ${b.file || ""}: ${b.message}`).join("\n") || this.escCopy("Tests/build failed.", "Test/build thất bại.", "テスト/ビルドが失敗しています。"),
@@ -3547,6 +3777,7 @@ export class DagScheduler {
         state.escalations.push({
           id: `esc-rev-scope-${Date.now()}`,
           runId: state.runId,
+          taskId: revId,
           kind: "requirement_conflict",
           title: revScopeTitle,
           message: blocking.map((b) => `- [${b.severity}] ${b.file || ""}: ${b.message}`).join("\n") || "Checks failed.",
@@ -3642,6 +3873,7 @@ export class DagScheduler {
       state.escalations.push({
         id: `esc-rev-${Date.now()}`,
         runId: state.runId,
+        taskId: `review-r${state.reviewRound}`,
         kind: "max_rounds",
         title: revNotConvTitle,
         message: hasFailedMustEnd
