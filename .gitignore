@@ -1,0 +1,26 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+out/
+release/
+coverage/
+*.tsbuildinfo
+
+# Packaging & test artifacts
+*.zip
+.vscode-test/
+
+# Antigravity runtime & local env
+.agy-run/
+.env
+.env.*
+!.env.example
+
+# Logs & OS/editor junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo

@@ -1,0 +1,23 @@
+{
+  "agy-harness-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/agy-harness-guard.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/agy-harness-guard.js",
+        "timeout": 10
+      }
+    ]
+  }
+}

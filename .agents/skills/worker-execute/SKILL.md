@@ -1,0 +1,28 @@
+---
+name: worker-execute
+description: 'Quy tắc thực thi cho CLI worker chạy song song trên cùng 1 working tree: chỉ sửa trong ownedPaths đã được cấp lease, chạy doneCheck, và leo thang NEEDS_COORDINATOR thay vì retry khi bị hook deny.'
+---
+
+# Worker Execute
+
+## Ranh giới bắt buộc
+- Chỉ tạo/sửa file nằm trong `ownedPaths` được giao. **Tuyệt đối không sửa** `forbiddenPaths` hoặc `sharedFiles` không thuộc quyền.
+- Không chạy Prisma, không chạy SQL phá hoại (`DELETE`, `UPDATE`, `DROP`, `TRUNCATE`), không sửa `.env`/secret.
+- Không chạy lệnh ghi file bằng shell (`Set-Content`, `Out-File`, redirection `>`, `rm -rf`). Dùng `write_file`/`edit_file`.
+- Không chạy global build/install đồng thời khi đang ở wave song song; chỉ chạy `doneCheck` phạm vi hẹp nếu được cho phép.
+
+## Tiêu chuẩn thiết kế & ngôn ngữ (Tránh dấu vết AI)
+- Không dùng dấu gạch dài (`—`, `―`, `–`) trong câu chữ/UI; dùng dấu câu tự nhiên (`,`, `:`, `.`, `()`, `·`). Không nhồi emoji trang trí hoặc câu khẩu hiệu kiểu AI.
+- **Tự động thay thế toàn bộ long-hyphen:** Trước khi báo `DONE`, tự kiểm tra toàn bộ các file đã tạo/sửa; nếu còn bất kỳ dấu gạch dài nào (`—`, `―`, `–`) trong text hiển thị, tài liệu hoặc chuỗi UI thì tự thay thế hết bằng dấu câu phù hợp (`,`, `:`, `.`, `-`, hoặc `·`).
+- Không dùng phong cách UI kiểu mẫu AI: tránh gradient tím/neon, bóng phát sáng, glassmorphism, khung bo tròn quá mức, vạch màu `border-left` nhấn viền trái trên card, và tránh lồng nhiều box trong box gây lãng phí không gian.
+- Ưu tiên bố cục phẳng, gọn, sắc nét (`border-radius` vừa phải `2px-6px`, viền mảnh), đồng bộ với design system sẵn có của dự án.
+
+## Khi bị Hook Guard chặn (`decision: deny`)
+- **Không retry** và **không tìm cách lách** qua lệnh shell.
+- Dừng lượt ngay và trả báo cáo JSON với:
+  - `status: "NEEDS_COORDINATOR"`
+  - `escalation`: `{ "reason": "...", "targetPathOrCmd": "...", "proposal": "..." }`
+- **Không bao giờ hỏi thẳng người dùng**; mọi vướng mắc đi qua Coordinator.
+
+## Báo cáo kết thúc
+Trả về JSON theo schema: `status` (`DONE | NEEDS_COORDINATOR | BLOCKED`), `summary`, `changedFiles`, `checksRun` (command + exitCode), `risks`, và `escalation` (nếu có).

@@ -1,0 +1,331 @@
+/** Shared data types for the Deterministic Orchestrator Harness (v2.1). */
+
+export type RunFlowTier = "small" | "medium" | "large";
+
+export type RunStage =
+  | "G0_INTAKE"
+  | "G1_SPEC"
+  | "G2_SKILLS"
+  | "G3_PLAN"
+  | "G4_CONTRACT"
+  | "G5_EXECUTE"
+  | "G6_INTEGRATE"
+  | "G7_REVIEW"
+  | "G8_ACCEPT"
+  | "G9_RETROSPECT"
+  | "COMPLETED"
+  | "STOPPED"
+  | "PAUSED_RESOURCE"
+  | "PAUSED_QUOTA"
+  | "WAITING_USER"
+  | "FAILED";
+
+export type ChangeLocationKind = "create" | "modify" | "delete";
+
+export interface ChangeLocation {
+  path: string;
+  kind: ChangeLocationKind;
+  note?: string;
+}
+
+export type AcceptanceCheckMode = "command" | "static" | "rubric";
+
+export interface AcceptanceCriterion {
+  id: string;
+  how: AcceptanceCheckMode;
+  check: string;
+  expect: string;
+  judge?: "machine" | "independent";
+}
+
+export interface SpecRequirement {
+  id: string;
+  text: string;
+  priority: "must" | "should" | "could";
+  changeLocations: ChangeLocation[];
+  acceptance: AcceptanceCriterion[];
+}
+
+export interface SpecAssumption {
+  id: string;
+  text: string;
+  risk: "low" | "med" | "high";
+  confirmedByUser: boolean;
+}
+
+export interface RunSpec {
+  runId: string;
+  version: number;
+  originalRequest: string;
+  interpretation: string;
+  goals: string[];
+  nonGoals: string[];
+  assumptions: SpecAssumption[];
+  requirements: SpecRequirement[];
+  constraints: string[];
+  sharedFiles: string[];
+  openQuestions: string[];
+  specHash?: string;
+}
+
+export interface SpecValidationIssue {
+  code: string;
+  message: string;
+  path?: string;
+}
+
+export interface DagTask {
+  id: string;
+  title: string;
+  role: "contract" | "worker" | "integrate" | "fix";
+  model?: string;
+  requirementIds: string[];
+  dependsOn: string[];
+  ownedPaths: string[];
+  forbiddenPaths: string[];
+  doneCheck?: string;
+  brief: string;
+  allowedCommandPrefixes?: string[];
+}
+
+export interface TaskDag {
+  runId: string;
+  tasks: DagTask[];
+}
+
+export type TaskStatus =
+  | "pending"
+  | "running"
+  | "needs_coordinator"
+  | "completed"
+  | "failed"
+  | "blocked"
+  | "rolled_back";
+
+export interface TaskRuntimeState {
+  task: DagTask;
+  waveIndex: number;
+  status: TaskStatus;
+  conversationId?: string;
+  attempts: number;
+  lastError?: string;
+  changedFiles: string[];
+  tokensUsed: number;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface LeaseEntry {
+  runId: string;
+  taskId: string;
+  conversationId?: string;
+  ownedPaths: string[];
+  forbiddenPaths: string[];
+  allowedCommandPrefixes?: string[];
+  acquiredAt: number;
+  expiresAt: number;
+  heartbeatAt: number;
+}
+
+export interface ActiveLeasesFile {
+  runnerPid: number;
+  updatedAt: string;
+  leases: LeaseEntry[];
+}
+
+export interface WorkerEscalation {
+  reason: string;
+  targetPathOrCmd?: string;
+  proposal?: string;
+}
+
+export interface WorkerCheckRecord {
+  command: string;
+  exitCode: number;
+  summary?: string;
+}
+
+export interface WorkerReport {
+  status: "DONE" | "NEEDS_COORDINATOR" | "BLOCKED";
+  summary: string;
+  changedFiles: string[];
+  checksRun: WorkerCheckRecord[];
+  risks: string[];
+  escalation?: WorkerEscalation;
+  conversationId?: string;
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cachedReadTokens: number;
+    thoughtTokens: number;
+    totalTokens: number;
+  };
+}
+
+export type FindingSeverity = "blocker" | "major" | "minor";
+
+export interface ReviewFinding {
+  id: string;
+  lens: "logic" | "regression" | "safety" | "spec";
+  severity: FindingSeverity;
+  file?: string;
+  line?: number;
+  evidence: string;
+  message: string;
+  fix: string;
+}
+
+export interface AcceptanceEvidence {
+  acId: string;
+  requirementId: string;
+  how: AcceptanceCheckMode;
+  passed: boolean;
+  exitCode?: number;
+  outputSummary: string;
+  checkedAt: string;
+}
+
+export interface EscalationItem {
+  id: string;
+  runId: string;
+  taskId?: string;
+  kind: "rule_violation" | "requirement_conflict" | "open_questions" | "resource_pause" | "user_edit_collision" | "max_rounds";
+  title: string;
+  message: string;
+  options: string[];
+  createdAt: string;
+  resolved?: boolean;
+  resolution?: string;
+}
+
+export interface MilestoneState {
+  id: string;
+  title: string;
+  status: "pending" | "running" | "completed" | "failed";
+  requirementIds: string[];
+}
+
+export type ResourceZone = "green" | "yellow" | "red";
+
+export interface ResourceSnapshot {
+  capturedAt: string;
+  freeRamGB: number;
+  totalRamGB: number;
+  physicalCores: number;
+  freeDiskC_GB: number;
+  agyCacheMB: number;
+  runDirMB: number;
+  quota5hPct: number | null;
+  quotaWeeklyPct: number | null;
+  quotaResetAt?: string;
+}
+
+export interface GovernorDecision {
+  zone: ResourceZone;
+  maxWorkers: number;
+  ramPerWorkerGB: number;
+  reasons: string[];
+  snapshot: ResourceSnapshot;
+}
+
+export interface ProjectFingerprint {
+  workspaceRoot: string;
+  detectedStacks: string[];
+  hasGit: boolean;
+  scripts: Record<string, string>;
+  sampleFiles: string[];
+  stackFingerprintHash: string;
+  capturedAt: string;
+}
+
+export interface SkillHealthSignal {
+  skillName: string;
+  status: "ok" | "missing" | "stale" | "broken_ref" | "over_budget";
+  reasons: string[];
+  brokenPaths: string[];
+}
+
+export interface RunTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  thoughtTokens: number;
+  totalTokens: number;
+}
+
+export interface HarnessToolEntry {
+  key: string;
+  name: string;
+  target?: string;
+  status: "active" | "done" | "error";
+  durationSec?: number;
+}
+
+export interface HarnessAgentNode {
+  id: string;
+  role: "spec_writer" | "spec_reviewer" | "planner" | "worker" | "tester" | "code_reviewer" | "acceptor";
+  title: string;
+  waveIndex: number;
+  waveLabel?: string;
+  model?: string;
+  pid?: number;
+  status: "pending" | "running" | "completed" | "failed" | "stopped" | "needs_coordinator";
+  dependsOn: string[];
+  ownedPaths: string[];
+  currentActivity?: string;
+  tokens: number;
+  startedAt?: string;
+  finishedAt?: string;
+  tools: HarnessToolEntry[];
+}
+
+export interface HarnessMilestoneEvent {
+  ts: string;
+  kind: "stage" | "spawn" | "done" | "warn" | "error";
+  summary: string;
+}
+
+export interface HarnessActivityEntry {
+  ts: string;
+  taskId: string;
+  kind: "info" | "tool" | "error";
+  summary: string;
+  status?: "active" | "done" | "error";
+}
+
+export interface RunState {
+  runId: string;
+  workspaceRoot: string;
+  originalRequest: string;
+  flowTier: RunFlowTier;
+  stage: RunStage;
+  activeWorker?: string;
+  phaseDetail?: string;
+  activityLog?: HarnessActivityEntry[];
+  agents?: HarnessAgentNode[];
+  timeline?: HarnessMilestoneEvent[];
+  specHash?: string;
+  spec?: RunSpec;
+  milestones: MilestoneState[];
+  tasks: TaskRuntimeState[];
+  reviewRound: number;
+  maxReviewRounds: number;
+  specRound: number;
+  evidence: AcceptanceEvidence[];
+  escalations: EscalationItem[];
+  touchedFiles: string[];
+  usage: RunTokenUsage;
+  lastError?: string;
+  pausedUntil?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrchestratorDashboardSnapshot {
+  activeRun: RunState | null;
+  recentRuns: Array<{ runId: string; originalRequest: string; stage: RunStage; updatedAt: string }>;
+  governor: GovernorDecision | null;
+  fingerprint: ProjectFingerprint | null;
+  skillHealth: SkillHealthSignal[];
+  stopPendingRollbackFiles: string[];
+}

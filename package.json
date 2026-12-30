@@ -1,0 +1,222 @@
+{
+  "name": "agy-cli-chat-bridge",
+  "displayName": "Antigravity CLI Chat Bridge",
+  "description": "Antigravity CLI (agy) chat extension with CJK IME guard, image/file attachments, @file mentions, model switching, /usage quota tracking, and an autonomous Orchestrator Harness.",
+  "version": "0.1.1",
+  "publisher": "local-dev",
+  "author": "ptdung91dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ptdung91dev/agy_cli_chat_bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ptdung91dev/agy_cli_chat_bridge/issues"
+  },
+  "homepage": "https://github.com/ptdung91dev/agy_cli_chat_bridge#readme",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "icon": "media/extension-icon.png",
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Chat",
+    "AI"
+  ],
+  "keywords": [
+    "antigravity",
+    "agy",
+    "gemini",
+    "ai",
+    "chat"
+  ],
+  "activationEvents": [
+    "onView:geminiCliChat.chatView",
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "geminiCliChat",
+          "title": "Antigravity CLI Chat Bridge",
+          "icon": "media/gemini-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "geminiCliChat": [
+        {
+          "type": "webview",
+          "id": "geminiCliChat.chatView",
+          "name": "Antigravity CLI Chat Bridge"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "geminiCliChat.openChat",
+        "title": "Antigravity CLI Chat Bridge: Open Chat"
+      },
+      {
+        "command": "geminiCliChat.newSession",
+        "title": "Antigravity CLI Chat Bridge: New Session",
+        "icon": "$(add)"
+      },
+      {
+        "command": "geminiCliChat.addActiveFile",
+        "title": "Antigravity CLI Chat Bridge: Attach Active File"
+      },
+      {
+        "command": "geminiCliChat.addSelection",
+        "title": "Antigravity CLI Chat Bridge: Attach Selection"
+      },
+      {
+        "command": "geminiCliChat.insertPathFromExplorer",
+        "title": "Antigravity CLI Chat Bridge: Attach to Chat"
+      },
+      {
+        "command": "geminiCliChat.openQuotaStats",
+        "title": "Antigravity CLI Chat Bridge: Open Usage Stats in Terminal"
+      },
+      {
+        "command": "geminiCliChat.restartCli",
+        "title": "Antigravity CLI Chat Bridge: Restart CLI Process",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "geminiCliChat.addActiveFile",
+          "group": "geminiCliChat@1"
+        },
+        {
+          "command": "geminiCliChat.addSelection",
+          "when": "editorHasSelection",
+          "group": "geminiCliChat@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "geminiCliChat.insertPathFromExplorer",
+          "group": "geminiCliChat@1"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Antigravity CLI Chat Bridge",
+      "properties": {
+        "geminiCliChat.cliPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional custom path to the Antigravity CLI (agy / agy.exe) executable."
+        },
+        "geminiCliChat.defaultModel": {
+          "type": "string",
+          "default": "",
+          "description": "Optional default modelId applied automatically to new sessions."
+        },
+        "geminiCliChat.defaultApprovalMode": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "default",
+            "accept-edits",
+            "auto",
+            "plan"
+          ],
+          "description": "Default agy CLI approval mode for new sessions."
+        },
+        "geminiCliChat.dangerouslySkipPermissions": {
+          "type": "boolean",
+          "default": false,
+          "description": "Pass --dangerously-skip-permissions when starting agy acp to auto-approve tool permissions (PreToolUse hook guards remain enforced)."
+        },
+        "geminiCliChat.maxParallelWorkers": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 6,
+          "description": "Maximum parallel workers for the Orchestrator Harness (dynamically lowered by the Resource Governor based on RAM, C: free space, and quota)."
+        },
+        "geminiCliChat.orchestratorWorkerModel": {
+          "type": "string",
+          "default": "gemini-helium-high",
+          "description": "Default model ID used by Orchestrator Harness workers."
+        },
+        "geminiCliChat.orchestratorReviewerModel": {
+          "type": "string",
+          "default": "gemini-4-neon-medium",
+          "description": "Default model ID used by the Orchestrator Harness independent reviewer / acceptor (different from the worker model recommended)."
+        },
+        "geminiCliChat.maxImageSizeMB": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 20,
+          "description": "Maximum image attachment size (MB) allowed before resizing or rejecting."
+        },
+        "geminiCliChat.replyLanguage": {
+          "type": "string",
+          "default": "en",
+          "enum": [
+            "en",
+            "vi",
+            "ja",
+            "custom"
+          ],
+          "description": "Preset language for AI replies and UI (default: English)."
+        },
+        "geminiCliChat.replyLanguageCustom": {
+          "type": "string",
+          "default": "",
+          "description": "Custom reply language / style instruction used when replyLanguage is 'custom'."
+        },
+        "geminiCliChat.allowWorkspaceFiles": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow AI to create, edit, or delete files and folders inside the current workspace."
+        },
+        "geminiCliChat.allowOutsideWorkspaceFiles": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow AI to create, edit, or delete files and folders outside the current workspace."
+        },
+        "geminiCliChat.dbAccessMode": {
+          "type": "string",
+          "default": "readonly",
+          "enum": [
+            "readonly",
+            "readwrite"
+          ],
+          "description": "Database access policy for raw SQL and ORMs (Prisma, Drizzle, TypeORM, etc.). 'readonly' still allows non-mutating commands like prisma generate/validate/format."
+        },
+        "geminiCliChat.doFirstAskLess": {
+          "type": "boolean",
+          "default": true,
+          "description": "Choose the best-fitting approach for the project and execute directly without asking A-or-B technical questions."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "test": "node --test tests/*.test.mjs",
+    "package": "npm run build && vsce package --no-dependencies",
+    "build:installer": "node scripts/build-installer.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}
