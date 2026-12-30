@@ -405,7 +405,12 @@ export type WebviewToExtensionMessage =
   | { type: "setFolderTrust"; decision: "TRUST_FOLDER" | "TRUST_PARENT" | "DISMISS" }
   | { type: "refreshFolderTrust" }
   | { type: "orchestratorRefresh" }
-  | { type: "orchestratorStartRun"; prompt: string }
+  | {
+      type: "orchestratorStartRun";
+      prompt: string;
+      images?: ImageAttachmentInput[];
+      tags?: ContextTag[];
+    }
   | { type: "orchestratorResumeRun"; runId: string }
   | { type: "orchestratorViewRun"; runId: string }
   | { type: "orchestratorCloseRunView" }

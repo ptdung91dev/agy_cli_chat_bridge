@@ -5231,8 +5231,6 @@ body.is-resizing-composer * {
 .app-shell.is-team-tab #btnCheckpoints,
 .app-shell.is-team-tab #btnHistory,
 .app-shell.is-team-tab #btnNewChat,
-.app-shell.is-team-tab .attach-menu-wrap,
-.app-shell.is-team-tab #attachmentTray,
 .app-shell.is-team-tab #modelPickerWrap {
   display: none !important;
 }

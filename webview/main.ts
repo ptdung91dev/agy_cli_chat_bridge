@@ -600,7 +600,6 @@ function syncComposerExecModeUI(): void {
   btnCheckpoints?.classList.toggle("hidden", isHarness);
   btnHistory.classList.toggle("hidden", isHarness);
   btnNewChat.classList.toggle("hidden", isHarness);
-  document.querySelector<HTMLElement>(".attach-menu-wrap")?.classList.toggle("hidden", isHarness);
   document.getElementById("modelPickerWrap")?.classList.toggle("hidden", isHarness);
   teamLeadModelWrap?.classList.toggle("hidden", !isHarness);
   teamWorkerModelWrap?.classList.toggle("hidden", !isHarness);
@@ -998,7 +997,7 @@ window.addEventListener("drop", (e) => {
       handledNames,
     });
   } else if (data.hasDirectoryEntry && data.uris.length === 0 && data.rawPaths.length === 0) {
-    appendSystemNotice(
+    showActiveTabNotice(
       t(getUiLocale(), "folderEmbedError")
     );
   }
@@ -1878,9 +1877,9 @@ function renderTeamModelPickers(): void {
             const curLoc = getUiLocale();
             harnessPanel.showNotice(
               curLoc === "vi"
-                ? "Model Lead mới sẽ áp dụng từ lượt chạy hoặc Resume kế tiếp."
+                ? "Model Điều phối mới sẽ áp dụng từ lượt chạy hoặc Resume kế tiếp."
                 : curLoc === "ja"
-                ? "新しい Lead モデルは次回実行または再開時から適用されます。"
+                ? "新しい統括モデルは次回実行または再開時から適用されます。"
                 : "New Lead model will apply on the next run or resume.",
               "info"
             );
@@ -1893,9 +1892,9 @@ function renderTeamModelPickers(): void {
             const curLoc = getUiLocale();
             harnessPanel.showNotice(
               curLoc === "vi"
-                ? "Model Worker mới sẽ áp dụng từ lượt chạy hoặc Resume kế tiếp."
+                ? "Model Thực thi mới sẽ áp dụng từ lượt chạy hoặc Resume kế tiếp."
                 : curLoc === "ja"
-                ? "新しい Worker モデルは次回実行または再開時から適用されます。"
+                ? "新しい実行モデルは次回実行または再開時から適用されます。"
                 : "New Worker model will apply on the next run or resume.",
               "info"
             );
@@ -2482,11 +2481,11 @@ function submitPrompt(): void {
       );
       return;
     }
-    if (!trimmed) {
+    if (!trimmed && pendingImages.length === 0 && pendingTags.length === 0) {
       harnessPanel.showNotice(t(getUiLocale(), "harnessEmptyPromptHint"), "warn");
       return;
     }
-    if (promptHistory.length === 0 || promptHistory[promptHistory.length - 1] !== trimmed) {
+    if (trimmed && (promptHistory.length === 0 || promptHistory[promptHistory.length - 1] !== trimmed)) {
       promptHistory.push(trimmed);
       if (promptHistory.length > MAX_PROMPT_HISTORY) {
         promptHistory.shift();
@@ -2496,9 +2495,17 @@ function submitPrompt(): void {
     draftPromptText = "";
     closeAutocomplete();
     timeline.querySelectorAll(".js-dismissible-notice").forEach((el) => el.remove());
-    post({ type: "orchestratorStartRun", prompt: trimmed });
+    post({
+      type: "orchestratorStartRun",
+      prompt: trimmed,
+      images: pendingImages,
+      tags: pendingTags,
+    });
     promptInput.value = "";
     resizeTextarea();
+    pendingImages = [];
+    pendingTags = [];
+    renderAttachmentTray();
     return;
   }
 
@@ -3259,7 +3266,7 @@ async function addFileAttachments(files: File[]): Promise<void> {
     if (kind === "pdf") {
       if (file.size > MAX_EMBEDDED_PDF_BYTES) {
         const loc = getUiLocale();
-        appendSystemNotice(
+        showActiveTabNotice(
           loc === "vi"
             ? `PDF '${file.name}' vượt giới hạn 15MB nên không thể đính kèm.`
             : loc === "ja"
@@ -3282,7 +3289,7 @@ async function addFileAttachments(files: File[]): Promise<void> {
         });
       } catch (err) {
         const loc = getUiLocale();
-        appendSystemNotice(
+        showActiveTabNotice(
           err instanceof Error
             ? err.message
             : loc === "vi"
@@ -3298,7 +3305,7 @@ async function addFileAttachments(files: File[]): Promise<void> {
     if (kind === "text") {
       if (file.size > MAX_EMBEDDED_TEXT_BYTES) {
         const loc = getUiLocale();
-        appendSystemNotice(
+        showActiveTabNotice(
           loc === "vi"
             ? `File văn bản '${file.name}' vượt giới hạn 1MB nên không thể đính kèm.`
             : loc === "ja"
@@ -3311,7 +3318,7 @@ async function addFileAttachments(files: File[]): Promise<void> {
         const headBytes = new Uint8Array(await file.slice(0, 8192).arrayBuffer());
         if (hasBinaryNullBytes(headBytes)) {
           const loc = getUiLocale();
-          appendSystemNotice(
+          showActiveTabNotice(
             loc === "vi"
               ? `File '${file.name}' là file nhị phân nên không hỗ trợ đính kèm trực tiếp.`
               : loc === "ja"
@@ -3333,7 +3340,7 @@ async function addFileAttachments(files: File[]): Promise<void> {
         });
       } catch (err) {
         const loc = getUiLocale();
-        appendSystemNotice(
+        showActiveTabNotice(
           err instanceof Error
             ? err.message
             : loc === "vi"
@@ -3348,7 +3355,7 @@ async function addFileAttachments(files: File[]): Promise<void> {
 
     {
       const loc = getUiLocale();
-      appendSystemNotice(
+      showActiveTabNotice(
         loc === "vi"
           ? `File '${file.name}' không thuộc định dạng hỗ trợ đính kèm trực tiếp (ảnh, PDF, văn bản).`
           : loc === "ja"
@@ -3372,7 +3379,7 @@ async function addImageFiles(files: File[]): Promise<void> {
       pendingImages.push(processed);
     } catch (err) {
       const loc = getUiLocale();
-      appendSystemNotice(
+      showActiveTabNotice(
         err instanceof Error
           ? err.message
           : loc === "vi"
@@ -4385,6 +4392,14 @@ function finishAssistantTurn(
   scrollToBottomIfNeeded();
 }
 
+function showActiveTabNotice(message: string, level: "info" | "warn" | "error" = "error"): void {
+  if (composerExecMode === "harness") {
+    harnessPanel.showNotice(message, level);
+  } else {
+    appendSystemNotice(message, level);
+  }
+}
+
 function appendSystemNotice(message: string, level: "info" | "warn" | "error" = "error"): void {
   emptyState.classList.add("hidden");
   const box = document.createElement("div");
@@ -5295,11 +5310,7 @@ window.addEventListener("message", (event: MessageEvent<ExtensionToWebviewMessag
       break;
     }
     case "notify": {
-      if (composerExecMode === "harness") {
-        harnessPanel.showNotice(msg.message, msg.level);
-      } else {
-        appendSystemNotice(msg.message, msg.level);
-      }
+      showActiveTabNotice(msg.message, msg.level);
       break;
     }
   }

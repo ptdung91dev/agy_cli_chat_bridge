@@ -297,10 +297,19 @@ export interface HarnessActivityEntry {
   status?: "active" | "done" | "error";
 }
 
+export interface RunAttachmentRef {
+  kind: "image" | "file" | "folder" | "selection" | "embedded";
+  name: string;
+  path: string;
+  mimeType?: string;
+  note?: string;
+}
+
 export interface RunState {
   runId: string;
   workspaceRoot: string;
   originalRequest: string;
+  attachments?: RunAttachmentRef[];
   flowTier: RunFlowTier;
   stage: RunStage;
   activeWorker?: string;

@@ -582,7 +582,7 @@ export class GeminiChatViewProvider
           break;
         }
         case "orchestratorStartRun": {
-          void this.orchestrator.startRun(msg.prompt).catch((err) => {
+          void this.orchestrator.startRun(msg.prompt, msg.images, msg.tags).catch((err) => {
             this.notifyError(`Orchestrator error: ${formatError(err)}`);
           });
           break;

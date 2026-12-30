@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import path from "node:path";
 import * as vscode from "vscode";
 import type { UiLocale } from "../shared/i18n.js";
+import type { ContextTag, ImageAttachmentInput } from "../shared/types.js";
 import type { QuotaTracker } from "../services/quotaTracker.js";
 import { DagScheduler } from "./dagScheduler.js";
 import { ensureHarnessHookInstalled, writeActivePolicyFile } from "./hookManager.js";
@@ -212,9 +213,16 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     this.emit("snapshot", this.getSnapshot());
   }
 
-  async startRun(prompt: string): Promise<RunState | null> {
+  async startRun(
+    prompt: string,
+    images?: ImageAttachmentInput[],
+    tags?: ContextTag[]
+  ): Promise<RunState | null> {
     const sched = this.getOrCreateScheduler();
-    if (!sched || !prompt.trim()) return null;
+    const hasAttachments =
+      (Array.isArray(images) && images.length > 0) ||
+      (Array.isArray(tags) && tags.length > 0);
+    if (!sched || (!prompt.trim() && !hasAttachments)) return null;
     if (sched.isRunDriving()) {
       const active = sched.getActiveState();
       const loc = this.getLocale();
@@ -237,7 +245,7 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     });
     this.syncPolicyToWorkspace();
     this.refreshGovernor();
-    const state = await sched.startNewRun(prompt);
+    const state = await sched.startNewRun(prompt, images, tags);
     this.emitSnapshot();
     return state;
   }

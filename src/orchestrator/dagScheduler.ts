@@ -34,6 +34,7 @@ import {
   type PermissionPolicy,
 } from "../shared/permissionPolicy.js";
 import type { UiLocale } from "../shared/i18n.js";
+import type { ContextTag, ImageAttachmentInput } from "../shared/types.js";
 import type {
   AcceptanceEvidence,
   EscalationItem,
@@ -42,6 +43,7 @@ import type {
   HarnessAgentNode,
   HarnessMilestoneEvent,
   ReviewFinding,
+  RunAttachmentRef,
   RunSpec,
   RunStage,
   RunState,
@@ -579,6 +581,186 @@ export async function runShellCheck(
     }
   }
   return { exitCode: 0, output: outputs.join("\n").slice(-2000) };
+}
+
+const IMAGE_EXT_BY_MIME: Record<string, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+  "image/bmp": ".bmp",
+  "image/avif": ".avif",
+  "image/svg+xml": ".svg",
+  "image/x-icon": ".ico",
+  "application/pdf": ".pdf",
+};
+
+function sanitizeAttachmentFileName(
+  rawName: string | undefined,
+  fallbackExt: string,
+  preferredMimeExt?: string
+): string {
+  const normalized = String(rawName || "").replace(/\\/g, "/");
+  const base = path.posix.basename(normalized).trim();
+  const rawExt = path.posix.extname(base).toLowerCase().replace(/[^a-z0-9.]/g, "");
+  const stemRaw = rawExt ? base.slice(0, -rawExt.length) : base;
+  const stem = stemRaw
+    .replace(/[^a-zA-Z0-9._-]+/g, "_")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .slice(0, 64);
+  const safeStem = stem || "attachment";
+  const hasValidRawExt = Boolean(rawExt && /^\.[a-z0-9]{1,8}$/.test(rawExt));
+  let ext = hasValidRawExt ? rawExt : fallbackExt;
+  if (preferredMimeExt) {
+    const extMatchesMime =
+      ext === preferredMimeExt || (preferredMimeExt === ".jpg" && ext === ".jpeg");
+    if (!extMatchesMime) {
+      ext = preferredMimeExt;
+    }
+  }
+  return `${safeStem}${ext}`;
+}
+
+export function materializeRunAttachments(
+  runDir: string,
+  images?: ImageAttachmentInput[],
+  tags?: ContextTag[]
+): RunAttachmentRef[] {
+  const imgList = Array.isArray(images) ? images : [];
+  const tagList = Array.isArray(tags) ? tags : [];
+  if (imgList.length === 0 && tagList.length === 0) return [];
+
+  const refs: RunAttachmentRef[] = [];
+  const attachDir = path.join(runDir, "attachments");
+  let attachDirCreated = false;
+  const ensureAttachDir = () => {
+    if (!attachDirCreated) {
+      fs.mkdirSync(attachDir, { recursive: true });
+      attachDirCreated = true;
+    }
+  };
+
+  let fileIdx = 0;
+  const nextPrefixedPath = (
+    rawName: string | undefined,
+    fallbackExt: string,
+    preferredMimeExt?: string
+  ) => {
+    fileIdx += 1;
+    const prefix = String(fileIdx).padStart(2, "0");
+    const safeName = `${prefix}-${sanitizeAttachmentFileName(rawName, fallbackExt, preferredMimeExt)}`;
+    const savedAbsPath = path.resolve(attachDir, safeName);
+    const relCheck = path.relative(path.resolve(attachDir), savedAbsPath);
+    if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+      throw new Error(`Invalid attachment path resolved for '${rawName ?? ""}'`);
+    }
+    return { safeName, savedAbsPath };
+  };
+
+  for (const img of imgList) {
+    if (!img || typeof img.data !== "string" || !img.data.trim()) continue;
+    ensureAttachDir();
+    const mime = typeof img.mimeType === "string" ? img.mimeType.trim().toLowerCase() : "";
+    const mimeExt = IMAGE_EXT_BY_MIME[mime];
+    const fallbackExt = mimeExt || ".png";
+    const { safeName, savedAbsPath } = nextPrefixedPath(img.name, fallbackExt, mimeExt);
+    const cleanBase64 = img.data.replace(/^data:[^;]+;base64,/i, "").trim();
+    fs.writeFileSync(savedAbsPath, Buffer.from(cleanBase64, "base64"));
+    refs.push({
+      kind: "image",
+      name: img.name || safeName,
+      path: savedAbsPath,
+      ...(img.mimeType ? { mimeType: img.mimeType } : {}),
+    });
+  }
+
+  for (const tag of tagList) {
+    if (!tag) continue;
+    const mime = typeof tag.mimeType === "string" ? tag.mimeType.trim().toLowerCase() : "";
+    if (tag.kind === "embedded" && typeof tag.blob === "string" && tag.blob.trim()) {
+      ensureAttachDir();
+      const mimeExt = IMAGE_EXT_BY_MIME[mime];
+      const fallbackExt = mimeExt || ".bin";
+      const { safeName, savedAbsPath } = nextPrefixedPath(
+        tag.label || tag.relativePath || tag.absolutePath,
+        fallbackExt,
+        mimeExt
+      );
+      const cleanBase64 = tag.blob.replace(/^data:[^;]+;base64,/i, "").trim();
+      fs.writeFileSync(savedAbsPath, Buffer.from(cleanBase64, "base64"));
+      refs.push({
+        kind: "embedded",
+        name: tag.label || safeName,
+        path: savedAbsPath,
+        ...(tag.mimeType ? { mimeType: tag.mimeType } : {}),
+      });
+    } else if (tag.kind === "embedded" && typeof tag.content === "string") {
+      ensureAttachDir();
+      const { safeName, savedAbsPath } = nextPrefixedPath(
+        tag.label || tag.relativePath || tag.absolutePath,
+        ".txt"
+      );
+      fs.writeFileSync(savedAbsPath, tag.content, "utf8");
+      refs.push({
+        kind: "embedded",
+        name: tag.label || safeName,
+        path: savedAbsPath,
+        ...(tag.mimeType ? { mimeType: tag.mimeType } : {}),
+      });
+    } else if (tag.kind === "selection") {
+      const rangeNote =
+        tag.startLine != null || tag.endLine != null
+          ? `lines ${tag.startLine ?? "?"}-${tag.endLine ?? "?"}`
+          : undefined;
+      if (tag.absolutePath && tag.absolutePath.trim()) {
+        refs.push({
+          kind: "selection",
+          name: tag.label || tag.relativePath || path.basename(tag.absolutePath),
+          path: tag.absolutePath,
+          ...(tag.mimeType ? { mimeType: tag.mimeType } : {}),
+          ...(rangeNote ? { note: rangeNote } : {}),
+        });
+      } else if (typeof tag.content === "string") {
+        ensureAttachDir();
+        const { safeName, savedAbsPath } = nextPrefixedPath(
+          tag.label || tag.relativePath || "selection.txt",
+          ".txt"
+        );
+        fs.writeFileSync(savedAbsPath, tag.content, "utf8");
+        refs.push({
+          kind: "selection",
+          name: tag.label || safeName,
+          path: savedAbsPath,
+          ...(tag.mimeType ? { mimeType: tag.mimeType } : {}),
+          ...(rangeNote ? { note: rangeNote } : {}),
+        });
+      }
+    } else {
+      const refPath = (tag.absolutePath || tag.relativePath || "").trim();
+      if (!refPath) continue;
+      refs.push({
+        kind: tag.kind === "folder" ? "folder" : "file",
+        name: tag.label || tag.relativePath || path.basename(refPath),
+        path: refPath,
+        ...(tag.mimeType ? { mimeType: tag.mimeType } : {}),
+      });
+    }
+  }
+
+  return refs;
+}
+
+export function formatRunAttachmentsBlock(attachments?: RunAttachmentRef[]): string {
+  if (!Array.isArray(attachments) || attachments.length === 0) return "";
+  const lines = [
+    "Attached user files/images (IMPORTANT: inspect attached images/files with read_file before analyzing or verifying):",
+  ];
+  for (const att of attachments) {
+    const noteSuffix = att.note ? ` (${att.note})` : "";
+    lines.push(`- [${att.kind}] ${att.name}${noteSuffix} -> ${att.path}`);
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -1320,7 +1502,11 @@ export class DagScheduler {
   }
 
   /** Create a new run and drive G0 -> G9 automatically. */
-  async startNewRun(originalRequest: string): Promise<RunState> {
+  async startNewRun(
+    originalRequest: string,
+    images?: ImageAttachmentInput[],
+    tags?: ContextTag[]
+  ): Promise<RunState> {
     if (this.isDriving) {
       throw new Error(
         this.escCopy(
@@ -1334,12 +1520,36 @@ export class DagScheduler {
     this.manuallyStoppedTasks.clear();
     this.siblingCancelledTasks.clear();
     const runId = `run-${Date.now()}`;
+    const runDir = this.getRunDir(runId);
+    fs.mkdirSync(runDir, { recursive: true });
+    const attachments = materializeRunAttachments(runDir, images, tags);
+    const trimmedRequest = originalRequest.trim();
+    const effectiveRequest =
+      trimmedRequest ||
+      (attachments.length > 0
+        ? this.escCopy(
+            "Analyze and address the attached image(s)/file(s).",
+            "Phân tích và xử lý các ảnh/tệp đính kèm.",
+            "添付された画像・ファイルを確認して対応してください。"
+          )
+        : "");
+    if (!effectiveRequest) {
+      fs.rmSync(runDir, { recursive: true, force: true });
+      throw new Error(
+        this.escCopy(
+          "Please enter a request or attach a valid image/file.",
+          "Vui lòng nhập yêu cầu hoặc đính kèm ảnh/tệp hợp lệ.",
+          "依頼内容を入力するか、有効な画像・ファイルを添付してください。"
+        )
+      );
+    }
     const now = new Date().toISOString();
     const state: RunState = {
       runId,
       workspaceRoot: this.options.workspaceRoot,
-      originalRequest: originalRequest.trim(),
-      flowTier: classifyFlowTier(originalRequest),
+      originalRequest: effectiveRequest,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      flowTier: classifyFlowTier(effectiveRequest),
       stage: "G0_INTAKE",
       activeWorker: "coordinator",
       phaseDetail: "Initializing run...",
@@ -1348,7 +1558,7 @@ export class DagScheduler {
           ts: now,
           taskId: "coordinator",
           kind: "info",
-          summary: `Run created (${classifyFlowTier(originalRequest)})`,
+          summary: `Run created (${classifyFlowTier(effectiveRequest)})`,
           status: "done",
         },
       ],
@@ -1358,9 +1568,9 @@ export class DagScheduler {
           ts: now,
           kind: "stage",
           summary: this.escCopy(
-            `Started run (${classifyFlowTier(originalRequest)})`,
-            `Bắt đầu lượt chạy (${classifyFlowTier(originalRequest)})`,
-            `実行を開始しました (${classifyFlowTier(originalRequest)})`
+            `Started run (${classifyFlowTier(effectiveRequest)})`,
+            `Bắt đầu lượt chạy (${classifyFlowTier(effectiveRequest)})`,
+            `実行を開始しました (${classifyFlowTier(effectiveRequest)})`
           ),
         },
       ],
@@ -1383,7 +1593,6 @@ export class DagScheduler {
       updatedAt: now,
     };
 
-    fs.mkdirSync(this.getRunDir(runId), { recursive: true });
     this.saveState(state);
     this.appendLedger(runId, `Started run (${state.flowTier}): ${state.originalRequest.slice(0, 120)}`);
     ensureHarnessHookInstalled(this.options.workspaceRoot, this.options.extensionRoot);
@@ -1704,6 +1913,12 @@ export class DagScheduler {
       `Total Tokens: ${state.usage.totalTokens} (cache read: ${state.usage.cachedReadTokens})`,
       "",
     ];
+    const attachmentsBlock = formatRunAttachmentsBlock(state.attachments);
+    if (attachmentsBlock) {
+      lines.push("## Attached Files/Images");
+      lines.push(attachmentsBlock);
+      lines.push("");
+    }
     if (state.spec) {
       lines.push("## Locked Spec Summary");
       lines.push(state.spec.interpretation);
@@ -1760,9 +1975,11 @@ export class DagScheduler {
       state.specRound = round;
       this.saveState(state);
 
+      const attachmentsBlock = formatRunAttachmentsBlock(state.attachments);
       const prompt = [
         `Execute Step 0 (spec-and-verify) in read-only mode for run '${state.runId}'.`,
         `Original request (verbatim): ${state.originalRequest}`,
+        attachmentsBlock ? `\n${attachmentsBlock}` : "",
         feedback ? `\nFix these issues from previous round:\n${feedback}` : "",
         `\nRules: Do NOT modify source files. Only inspect real files in workspace and output the exact Spec JSON.`,
         `Auto-pick the best-fitting design/UI/tech option for this project and keep openQuestions EMPTY unless blocked by missing secrets/credentials or direct contradiction. Keep acceptance check commands short and Windows PowerShell 5.1-safe (use ';' instead of '&&' or '||').`,
@@ -1918,10 +2135,13 @@ export class DagScheduler {
         const specFilePath = path.join(this.getRunDir(state.runId), "spec.json");
         writeJsonAtomic(specFilePath, spec);
         const specRefText = JSON.stringify(spec, null, 2);
-        const skepticPrompt =
+        const skepticPromptBase =
           specRefText.length > 18000
             ? `Act as independent Tech Reviewer. Read '${specFilePath}' and find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable ACs with concrete evidence.`
             : `Act as independent Tech Reviewer. Find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable ACs with concrete evidence.\n\nSPEC:\n${specRefText}`;
+        const skepticPrompt = attachmentsBlock
+          ? `${skepticPromptBase}\n\n${attachmentsBlock}`
+          : skepticPromptBase;
         const skepticRes = await this.runner.run({
           workspaceRoot: this.options.workspaceRoot,
           runId: state.runId,
@@ -2991,10 +3211,12 @@ export class DagScheduler {
       state.reviewRound = round;
       this.saveState(state);
 
+      const attachmentsBlock = formatRunAttachmentsBlock(state.attachments);
       const prompt = [
         `Execute converge-review round ${round}. Focus on touched files and machine evidence.`,
         `Touched files: ${state.touchedFiles.join(", ")}`,
         `Evidence summary: ${JSON.stringify(state.evidence.map((e) => ({ acId: e.acId, passed: e.passed, exitCode: e.exitCode })))}`,
+        attachmentsBlock,
         acceptorNote,
         `When UI or user-facing text is modified, flag stereotypical AI traits as 'major': em-dashes ('—'/'―') in copy/UI text, colored border-left accent stripes on cards, gratuitous purple/neon gradients, glowing shadows, overly rounded bubble cards, or excessive box-inside-box nesting.`,
         `Return ONLY real blocker/major/minor findings with concrete file evidence.`,
@@ -3369,9 +3591,11 @@ export class DagScheduler {
     const evidenceText = JSON.stringify(state.evidence, null, 2);
     const useFileRefs = specText.length + evidenceText.length > 14000;
 
+    const attachmentsBlock = formatRunAttachmentsBlock(state.attachments);
     const prompt = [
       `Execute final-accept 3-tier verification.`,
       `Original user request (verbatim): ${state.originalRequest}`,
+      attachmentsBlock ? `\n${attachmentsBlock}\n` : "",
       useFileRefs
         ? `Locked spec file (read with read_file): ${specFilePath}`
         : `Locked spec: ${specText}`,
