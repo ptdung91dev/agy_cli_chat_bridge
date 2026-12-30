@@ -908,6 +908,8 @@ describe("Harness inline chat integration & live events", () => {
     assert.match(hpSrc, /data-h-insp-collapse/);
     assert.match(hpSrc, /data-h-close-insp/);
     assert.match(cssSrc, /\.h-insp-tabbar\s+\.h-artifacts\s*\{[^}]*min-width:\s*0;/);
+    assert.match(cssSrc, /\.h-lead-col\s*\{[^}]*max-width:\s*140px;[^}]*min-width:\s*0;/);
+    assert.match(cssSrc, /\.h-node-box\.is-master\.is-square\s+\.h-node-cmd\.h-lead-cmd\s*\{[^}]*white-space:\s*normal;/);
     assert.match(hpSrc, /node\.id\s*===\s*"triage"/);
   });
 });
