@@ -248,14 +248,15 @@ function buildDynamicEdges(run: RunState, tiers: HarnessAgentNode[][], locale: U
           addFlow(depId, node.id, type, label);
         }
       } else if (prevRow && prevRow.length > 0) {
-        const src = prevRow[Math.min(0, prevRow.length - 1)];
-        const type: GraphEdge["type"] =
-          src.status === "completed"
-            ? "flow"
-            : src.status === "failed" || src.status === "needs_coordinator"
-            ? "error"
-            : "pending";
-        addFlow(src.id, node.id, type);
+        for (const src of prevRow.slice(0, 4)) {
+          const type: GraphEdge["type"] =
+            src.status === "completed"
+              ? "flow"
+              : src.status === "failed" || src.status === "needs_coordinator"
+              ? "error"
+              : "pending";
+          addFlow(src.id, node.id, type);
+        }
       }
     }
   });
@@ -536,7 +537,15 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       const sw = e.type === "directive" || e.type === "error" ? 1.5 : 1.2;
       out += `<g class="${cls}">`;
       out += `<path d="${d}" fill="none" stroke="${col}" stroke-width="${sw}"${dashed ? ' stroke-dasharray="4 3"' : ""}${e.anim ? ' class="h-edge-anim"' : ""} marker-end="url(#h-arr-${e.type})"></path>`;
-      const showLabel = Boolean(e.label) && (isRelated || e.type === "directive" || e.type === "error");
+      const isBusLane =
+        e.lane === "left" ||
+        e.lane === "right" ||
+        e.lane === "left-in" ||
+        e.lane === "right-in";
+      const showLabel =
+        Boolean(e.label) &&
+        (!isBusLane || W >= 340) &&
+        (isRelated || e.type === "directive" || e.type === "error");
       if (showLabel && e.label) {
         const padW = Math.max(40, e.label.length * 6.2 + 12);
         out += `<rect x="${lx - padW / 2}" y="${ly - 8}" width="${padW}" height="16" rx="3" fill="var(--vscode-editor-background, #141416)" stroke="${col}" stroke-width="0.9"></rect>`;
@@ -640,6 +649,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       ? SVG.check
       : node.status === "failed" || node.status === "needs_coordinator"
       ? SVG.cross
+      : node.status === "stopped"
+      ? SVG.stop
       : SVG.circle;
     const roleLabel = t(locale, getRoleLabelKey(node.role));
     const dur = formatDuration(node.startedAt, node.finishedAt);
@@ -720,6 +731,26 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           .join("")
       : `<span>${escapeHtml(t(locale, "harnessNoToolsYet"))}</span>`;
 
+    const evidenceHtml =
+      (effectiveLead || selAgent?.id === "verify") && run.evidence.length > 0
+        ? `<div class="h-insp-evidence">${run.evidence
+            .map(
+              (ev) =>
+                `<span class="h-ev-pill ${ev.passed ? "is-pass" : "is-fail"}" title="${escapeHtml(`${ev.acId} (${ev.how}): ${ev.outputSummary}`)}">${escapeHtml(ev.acId)} ${ev.passed ? "✓" : "✕"}</span>`
+            )
+            .join("")}</div>`
+        : "";
+    const touchedBadgeHtml =
+      effectiveLead && run.touchedFiles.length > 0
+        ? `<span class="h-touched-badge" title="${escapeHtml(run.touchedFiles.join("\n"))}">${escapeHtml(
+            locale === "vi"
+              ? `${run.touchedFiles.length} file đã chạm`
+              : locale === "ja"
+              ? `${run.touchedFiles.length} ファイル変更`
+              : `${run.touchedFiles.length} file(s) touched`
+          )}</span>`
+        : "";
+
     return `
       <div class="h-inspector">
         <div class="h-insp-head">
@@ -727,7 +758,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           <span class="h-insp-meta" title="${escapeHtml(metaParts.join(" · "))}">${escapeHtml(metaParts.join(" · "))}</span>
           <div class="h-insp-btns">
             <button type="button" class="h-insp-btn" data-h-open-console="${escapeHtml(logFilterKey)}">${escapeHtml(t(locale, "harnessOpenConsoleBtn"))}</button>
-            ${!effectiveLead ? `<button type="button" class="h-insp-btn" data-h-open-file="reports/${escapeHtml(selAgent.id.replace(/[^a-zA-Z0-9._-]/g, "_"))}.ndjson" data-h-run-id="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessViewLogBtn"))}</button>` : ""}
+            ${!effectiveLead && selAgent.id !== "verify" ? `<button type="button" class="h-insp-btn" data-h-open-file="reports/${escapeHtml(selAgent.id.replace(/[^a-zA-Z0-9._-]/g, "_"))}.ndjson" data-h-run-id="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessViewLogBtn"))}</button>` : ""}
             ${!effectiveLead && selAgent.status === "running" && running ? `<button type="button" class="h-insp-btn is-danger" data-h-stop-worker="${escapeHtml(selAgent.id)}" data-h-run-id="${escapeHtml(run.runId)}">${escapeHtml(t(locale, "harnessStopWorkerBtn"))}</button>` : ""}
           </div>
         </div>
@@ -741,6 +772,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
             <div class="h-io-val" title="${escapeHtml(resultText)}">${escapeHtml(resultText)}</div>
           </div>
         </div>
+        ${evidenceHtml}
         <div class="h-insp-tools">${toolsHtml}</div>
         <div class="h-insp-foot">
           <div class="h-artifacts">
@@ -749,6 +781,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
             ${run.specHash ? `<button type="button" class="h-chip-link" data-h-open-file="briefing.md" data-h-run-id="${escapeHtml(run.runId)}">briefing</button>` : ""}
             <button type="button" class="h-chip-link" data-h-open-file="ledger.md" data-h-run-id="${escapeHtml(run.runId)}">ledger</button>
           </div>
+          ${touchedBadgeHtml}
         </div>
       </div>`;
   }
@@ -928,19 +961,23 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     }
 
     const gov = latest?.governor ?? null;
+    const govZone = gov?.zone ?? "green";
     const maxSlots = gov?.maxWorkers ?? 3;
     const usedSlots = run?.agents?.filter((a) => a.status === "running").length ?? 0;
     const isErrRun = Boolean(run && (run.stage === "FAILED" || run.stage === "STOPPED"));
     const canContinue = Boolean(run && !running && run.stage !== "COMPLETED");
 
-    const slotBars = Array.from({ length: Math.max(1, maxSlots) })
-      .map((_, i) => {
-        const cls = i < usedSlots ? "is-used" : isErrRun && i === 0 ? "is-err" : "";
-        return `<span class="h-slot-bar ${cls}"></span>`;
-      })
-      .join("");
+    const slotBars =
+      maxSlots === 0
+        ? `<span class="h-slot-bar is-err"></span>`
+        : Array.from({ length: maxSlots })
+            .map((_, i) => {
+              const cls = i < usedSlots ? "is-used" : isErrRun && i === 0 ? "is-err" : "";
+              return `<span class="h-slot-bar ${cls}"></span>`;
+            })
+            .join("");
     const govTooltip = gov
-      ? `C: ${gov.snapshot.freeDiskC_GB} GB · RAM: ${gov.snapshot.freeRamGB} GB · Cache: ${gov.snapshot.agyCacheMB} MB`
+      ? `[${govZone.toUpperCase()}] C: ${gov.snapshot.freeDiskC_GB} GB · RAM: ${gov.snapshot.freeRamGB} GB · Cache: ${gov.snapshot.agyCacheMB} MB`
       : "";
 
     const doneTasks = run ? run.tasks.filter((tk) => tk.status === "completed").length : 0;
@@ -1059,7 +1096,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
             : ""
         }
         ${
-          canContinue
+          canContinue && !(run.stage === "WAITING_USER" && openEscalations.length > 0)
             ? `<div class="h-err-bar">
                 <span class="h-err-bar-ico">${SVG.alert}</span>
                 <span class="h-err-bar-msg" title="${escapeHtml(errReason)}">${escapeHtml(errReason)}</span>
@@ -1084,7 +1121,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
                 ${tiers
                   .map((row) => {
                     const cls = row.length === 1 ? "is-center" : row.length === 2 ? "is-two" : "is-multi";
-                    return `<div class="h-tier-row ${cls}">${row.map((n) => buildAgentNodeHtml(n, locale)).join("")}</div>`;
+                    const waveLbl = row[0]?.waveLabel;
+                    return `<div class="h-tier-group">${waveLbl ? `<div class="h-tier-label">${escapeHtml(waveLbl)}</div>` : ""}<div class="h-tier-row ${cls}">${row.map((n) => buildAgentNodeHtml(n, locale)).join("")}</div></div>`;
                   })
                   .join("")}
               </div>
@@ -1127,7 +1165,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
               </div>`
             : ""
         }
-        <div class="h-gov-slots" title="${escapeHtml(govTooltip)}">
+        <div class="h-gov-slots zone-${escapeHtml(govZone)}" title="${escapeHtml(govTooltip)}">
           <span class="h-slot-bars">${slotBars}</span>
           <span>${usedSlots}/${maxSlots}</span>
         </div>

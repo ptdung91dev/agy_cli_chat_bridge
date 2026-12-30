@@ -522,4 +522,228 @@ describe("Harness inline chat integration & live events", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("runAcceptanceChecks creates verify tester node (waveIndex 80) and Org-Flow waveIndex order matches real CLI flow", async () => {
+    const { DagScheduler } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-waveorder-test-"));
+    try {
+      fs.mkdirSync(path.join(root, "src"), { recursive: true });
+      fs.writeFileSync(path.join(root, "src", "ok.ts"), "export const ok = true;\n", "utf8");
+      const sched = new DagScheduler({
+        workspaceRoot: root,
+        callbacks: { getLocale: () => "en" },
+      });
+      const now = new Date().toISOString();
+      const state = {
+        runId: "run-wave-order",
+        workspaceRoot: root,
+        originalRequest: "Verify wave ordering",
+        flowTier: "medium",
+        stage: "G6_INTEGRATE",
+        agents: [],
+        timeline: [],
+        milestones: [],
+        tasks: [],
+        reviewRound: 0,
+        maxReviewRounds: 2,
+        specRound: 1,
+        evidence: [],
+        escalations: [],
+        touchedFiles: ["src/ok.ts"],
+        spec: {
+          runId: "run-wave-order",
+          version: 1,
+          originalRequest: "Verify wave ordering",
+          interpretation: "Verify wave ordering",
+          goals: ["Verify"],
+          nonGoals: [],
+          assumptions: [],
+          requirements: [
+            {
+              id: "R1",
+              text: "Check static files",
+              priority: "must",
+              changeLocations: [{ path: "src/ok.ts", kind: "modify" }],
+              acceptance: [
+                { id: "AC1", how: "static", check: "src/ok.ts", expect: "exists" },
+                { id: "AC2", how: "static", check: "src/missing.ts", expect: "exists" },
+              ],
+            },
+          ],
+          constraints: [],
+          sharedFiles: ["src/ok.ts"],
+          openQuestions: [],
+        },
+        usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+        createdAt: now,
+        updatedAt: now,
+      };
+      fs.mkdirSync(sched.getRunDir(state.runId), { recursive: true });
+      await sched.runAcceptanceChecks(state);
+
+      const verifyNode = state.agents.find((a) => a.id === "verify");
+      assert.ok(verifyNode, "runAcceptanceChecks must create verify tester node");
+      assert.equal(verifyNode.role, "tester");
+      assert.equal(verifyNode.waveIndex, 80);
+      assert.equal(verifyNode.status, "failed", "verify node must fail when any AC fails");
+      assert.equal(verifyNode.tools.length, 2);
+      assert.equal(verifyNode.tools[0].status, "done");
+      assert.equal(verifyNode.tools[1].status, "error");
+
+      // Check full end-to-end waveIndex ordering produced by each stage:
+      // spec-r1 (0) < spec-skeptic-r1 (1) < planner (10) < worker (20) < verify (80)
+      // < review-r1 (100) < fix-r1 (101) < review-r2 (102) < final-acceptor (900)
+      state.agents = [];
+      state.specHash = "sha256:test";
+      state.tasks = [
+        {
+          task: {
+            id: "T1",
+            title: "Task 1",
+            role: "worker",
+            requirementIds: ["R1"],
+            dependsOn: [],
+            ownedPaths: ["src/ok.ts"],
+            forbiddenPaths: [],
+            brief: "edit",
+          },
+          waveIndex: 0,
+          status: "completed",
+          attempts: 1,
+          changedFiles: ["src/ok.ts"],
+          tokensUsed: 0,
+        },
+      ];
+      state.spec.requirements[0].acceptance = [
+        { id: "AC1", how: "static", check: "src/ok.ts", expect: "exists" },
+      ];
+      await sched.runAcceptanceChecks(state);
+
+      sched.runner.run = async (opts) => {
+        if (opts.taskId === "spec-r1") {
+          return {
+            report: null,
+            structuredOutput: state.spec,
+            rawResponse: "",
+            exitCode: 0,
+            quotaExceeded: false,
+            timedOut: false,
+            usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+          };
+        }
+        if (opts.taskId === "spec-skeptic-r1" || opts.taskId === "review-r2") {
+          return {
+            report: null,
+            structuredOutput: { findings: [] },
+            rawResponse: "",
+            exitCode: 0,
+            quotaExceeded: false,
+            timedOut: false,
+            usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+          };
+        }
+        if (opts.taskId === "planner") {
+          return {
+            report: null,
+            structuredOutput: {
+              runId: state.runId,
+              tasks: [
+                {
+                  id: "T1",
+                  title: "Task 1",
+                  role: "worker",
+                  requirementIds: ["R1"],
+                  dependsOn: [],
+                  ownedPaths: ["src/ok.ts"],
+                  forbiddenPaths: [],
+                  brief: "edit",
+                },
+              ],
+            },
+            rawResponse: "",
+            exitCode: 0,
+            quotaExceeded: false,
+            timedOut: false,
+            usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+          };
+        }
+        if (opts.taskId === "review-r1") {
+          return {
+            report: null,
+            structuredOutput: {
+              findings: [
+                {
+                  id: "f1",
+                  lens: "logic",
+                  severity: "major",
+                  file: "src/ok.ts",
+                  evidence: "export const ok = true;",
+                  message: "Fix check",
+                  fix: "Adjust",
+                },
+              ],
+            },
+            rawResponse: "",
+            exitCode: 0,
+            quotaExceeded: false,
+            timedOut: false,
+            usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+          };
+        }
+        if (opts.taskId === "fix-r1") {
+          return {
+            report: { status: "DONE", summary: "fixed", changedFiles: [], checksRun: [], risks: [] },
+            rawResponse: "",
+            exitCode: 0,
+            quotaExceeded: false,
+            timedOut: false,
+            usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+          };
+        }
+        return {
+          report: null,
+          structuredOutput: { verdict: "PASS", intentCheck: "ok", summary: "ok", failedCriteria: [] },
+          rawResponse: "",
+          exitCode: 0,
+          quotaExceeded: false,
+          timedOut: false,
+          usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+        };
+      };
+
+      const specOk = await sched.runSpecStage(state, "w", "r");
+      assert.equal(specOk, true);
+      const planOk = await sched.runPlanStage(state, "r");
+      assert.equal(planOk, true);
+      await sched.runAcceptanceChecks(state);
+      const revOk = await sched.runReviewStage(state, "w", "r");
+      assert.equal(revOk, true);
+      const accOk = await sched.runFinalAcceptanceStage(state, "r");
+      assert.equal(accOk, true);
+
+      const waveOf = (id) => state.agents.find((a) => a.id === id)?.waveIndex;
+      const ordered = [
+        ["spec-r1", waveOf("spec-r1")],
+        ["spec-skeptic-r1", waveOf("spec-skeptic-r1")],
+        ["planner", waveOf("planner")],
+        ["T1", waveOf("T1")],
+        ["verify", waveOf("verify")],
+        ["review-r1", waveOf("review-r1")],
+        ["fix-r1", waveOf("fix-r1")],
+        ["review-r2", waveOf("review-r2")],
+        ["final-acceptor", waveOf("final-acceptor")],
+      ];
+      for (let i = 0; i < ordered.length; i++) {
+        assert.equal(typeof ordered[i][1], "number", `missing agent node for ${ordered[i][0]}`);
+        if (i > 0) {
+          assert.ok(
+            ordered[i - 1][1] < ordered[i][1],
+            `expected ${ordered[i - 1][0]} (${ordered[i - 1][1]}) < ${ordered[i][0]} (${ordered[i][1]})`
+          );
+        }
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

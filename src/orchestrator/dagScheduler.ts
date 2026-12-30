@@ -1775,8 +1775,8 @@ export class DagScheduler {
         id: specTaskId,
         role: "spec_writer",
         title: `Spec Writer (r${round})`,
-        waveIndex: 0,
-        waveLabel: this.escCopy("Spec", "Phân tích", "調査"),
+        waveIndex: (round - 1) * 2,
+        waveLabel: this.escCopy(`Spec (r${round})`, `Phân tích (vòng ${round})`, `調査 (r${round})`),
         model: workerModel,
         dependsOn: [],
         ownedPaths: ["read-only"],
@@ -1788,8 +1788,8 @@ export class DagScheduler {
           id: `spec-skeptic-r${round}`,
           role: "spec_reviewer",
           title: `Spec Reviewer (r${round})`,
-          waveIndex: 0,
-          waveLabel: this.escCopy("Spec", "Phân tích", "調査"),
+          waveIndex: (round - 1) * 2 + 1,
+          waveLabel: this.escCopy(`Spec Review (r${round})`, `Phản biện (vòng ${round})`, `仕様レビュー (r${round})`),
           model: reviewerModel,
           dependsOn: [specTaskId],
           ownedPaths: ["read-only"],
@@ -1896,8 +1896,8 @@ export class DagScheduler {
           id: skepticId,
           role: "spec_reviewer",
           title: `Design Reviewer (r${round})`,
-          waveIndex: 0,
-          waveLabel: this.escCopy("Spec", "Phân tích", "調査"),
+          waveIndex: (round - 1) * 2 + 1,
+          waveLabel: this.escCopy(`Spec Review (r${round})`, `Phản biện (vòng ${round})`, `仕様レビュー (r${round})`),
           model: reviewerModel,
           dependsOn: [specTaskId],
           ownedPaths: ["read-only"],
@@ -2113,10 +2113,10 @@ export class DagScheduler {
         id: "planner",
         role: "planner",
         title: `Task Planner (${attempt}/${maxAttempts})`,
-        waveIndex: 1,
+        waveIndex: 10,
         waveLabel: this.escCopy("Plan", "Kế hoạch", "計画"),
         model: plannerModel,
-        dependsOn: state.agents?.filter((a) => a.waveIndex === 0).map((a) => a.id) || [],
+        dependsOn: state.agents?.filter((a) => a.waveIndex < 10).slice(-1).map((a) => a.id) || [],
         ownedPaths: ["plan.json"],
         directiveSummary: this.escCopy(
           "Split locked spec into conflict-free parallel task waves",
@@ -2212,7 +2212,7 @@ export class DagScheduler {
           id: tState.task.id,
           role: "worker",
           title: tState.task.title,
-          waveIndex: 2 + tState.waveIndex,
+          waveIndex: 20 + tState.waveIndex,
           waveLabel: this.escCopy(`Wave ${tState.waveIndex + 1}`, `Đợt ${tState.waveIndex + 1}`, `第${tState.waveIndex + 1}陣`),
           model: tState.task.model,
           dependsOn: tState.task.dependsOn,
@@ -2549,17 +2549,19 @@ export class DagScheduler {
         }\nIf a shell doneCheck fails due to quoting/PowerShell syntax, try at most 2 simple alternatives (e.g. Test-Path / read_file / npm test) and finish. Never loop retrying inline node -e commands.`,
       ].join("\n");
 
+      const fixRoundMatch = task.role === "fix" ? task.id.match(/^fix-r(\d+)/) : null;
+      const fixRoundNum = fixRoundMatch ? Number(fixRoundMatch[1]) : Math.max(1, tState.waveIndex >= 1000 ? tState.waveIndex - 1000 : tState.waveIndex - 99);
       this.upsertAgent(state, {
         id: task.id,
         role: "worker",
         title: task.title,
-        waveIndex: 2 + tState.waveIndex,
+        waveIndex: task.role === "fix" ? 100 + (fixRoundNum - 1) * 2 + 1 : 20 + tState.waveIndex,
         waveLabel:
           task.role === "fix"
             ? this.escCopy(
-                `Fix (r${Math.max(1, tState.waveIndex - 99)})`,
-                `Sửa lỗi (vòng ${Math.max(1, tState.waveIndex - 99)})`,
-                `修正 (r${Math.max(1, tState.waveIndex - 99)})`
+                `Fix (r${fixRoundNum})`,
+                `Sửa lỗi (vòng ${fixRoundNum})`,
+                `修正 (r${fixRoundNum})`
               )
             : this.escCopy(`Wave ${tState.waveIndex + 1}`, `Đợt ${tState.waveIndex + 1}`, `第${tState.waveIndex + 1}陣`),
         model: task.model || defaultWorkerModel,
@@ -2799,6 +2801,41 @@ export class DagScheduler {
 
   private async runAcceptanceChecks(state: RunState): Promise<void> {
     if (!state.spec) return;
+    const hasMachineChecks = state.spec.requirements.some((r) =>
+      (r.acceptance || []).some((ac) => ac.how === "static" || ac.how === "command")
+    );
+    let verifyNode: HarnessAgentNode | undefined;
+    if (hasMachineChecks) {
+      verifyNode = this.upsertAgent(state, {
+        id: "verify",
+        role: "tester",
+        title: "Acceptance Checks",
+        waveIndex: 80,
+        waveLabel: this.escCopy("Verify", "Kiểm thử", "検証"),
+        dependsOn: [],
+        ownedPaths: ["read-only"],
+        directiveSummary: this.escCopy(
+          "Run static and command acceptance checks",
+          "Chạy kiểm tra nghiệm thu static và command",
+          "static / command の受入検証を実行"
+        ),
+        status: "running",
+      });
+      verifyNode.tools = [];
+      this.saveState(state);
+    }
+    const pushVerifyTool = (acId: string, target: string, passed: boolean) => {
+      if (!verifyNode) return;
+      verifyNode.tools.push({
+        key: `verify-${acId}-${verifyNode.tools.length}`,
+        name: acId,
+        target: target.slice(0, 80),
+        status: passed ? "done" : "error",
+      });
+      if (verifyNode.tools.length > 20) {
+        verifyNode.tools.splice(0, verifyNode.tools.length - 20);
+      }
+    };
     const evidence: AcceptanceEvidence[] = [];
     for (const req of state.spec.requirements) {
       if (this.isStopped(state.runId)) return;
@@ -2826,6 +2863,7 @@ export class DagScheduler {
               checkedAt: new Date().toISOString(),
             };
             evidence.push(ev);
+            pushVerifyTool(ac.id, rawCheck, false);
             const evPath = path.join(this.getRunDir(state.runId), "evidence", `${sanitizeArtifactId(ac.id)}.log`);
             fs.mkdirSync(path.dirname(evPath), { recursive: true });
             fs.writeFileSync(evPath, `STATIC: ${rawCheck}\nEXIT: 1\n\n${ev.outputSummary}\n`, "utf8");
@@ -2847,6 +2885,7 @@ export class DagScheduler {
               checkedAt: new Date().toISOString(),
             };
             evidence.push(ev);
+            pushVerifyTool(ac.id, rawCheck, true);
             continue;
           }
           const abs = path.resolve(this.options.workspaceRoot, cleanedPath);
@@ -2864,6 +2903,7 @@ export class DagScheduler {
             checkedAt: new Date().toISOString(),
           };
           evidence.push(ev);
+          pushVerifyTool(ac.id, rawCheck, exists);
           const evPath = path.join(this.getRunDir(state.runId), "evidence", `${sanitizeArtifactId(ac.id)}.log`);
           fs.mkdirSync(path.dirname(evPath), { recursive: true });
           fs.writeFileSync(evPath, `STATIC: ${rawCheck}\nEXIT: ${ev.exitCode}\n\n${ev.outputSummary}\n`, "utf8");
@@ -2887,6 +2927,7 @@ export class DagScheduler {
             checkedAt: new Date().toISOString(),
           };
           evidence.push(ev);
+          pushVerifyTool(ac.id, ac.check, false);
           const evPath = path.join(this.getRunDir(state.runId), "evidence", `${sanitizeArtifactId(ac.id)}.log`);
           fs.mkdirSync(path.dirname(evPath), { recursive: true });
           fs.writeFileSync(evPath, `CMD: ${ac.check}\nEXIT: 1\n\n${blockReason}\n`, "utf8");
@@ -2912,12 +2953,29 @@ export class DagScheduler {
           checkedAt: new Date().toISOString(),
         };
         evidence.push(ev);
+        pushVerifyTool(ac.id, ac.check, ev.passed);
         const evPath = path.join(this.getRunDir(state.runId), "evidence", `${sanitizeArtifactId(ac.id)}.log`);
         fs.mkdirSync(path.dirname(evPath), { recursive: true });
         fs.writeFileSync(evPath, `CMD: ${ac.check}\nEXIT: ${result.exitCode}\n\n${result.output}\n`, "utf8");
       }
     }
     state.evidence = evidence;
+    if (verifyNode && !this.isStopped(state.runId)) {
+      const failedCount = evidence.filter((e) => !e.passed).length;
+      const passedCount = evidence.length - failedCount;
+      const summary = this.escCopy(
+        `${passedCount}/${evidence.length} passed`,
+        `Đạt ${passedCount}/${evidence.length}`,
+        `${passedCount}/${evidence.length} 合格`
+      );
+      this.finishAgent(
+        state,
+        "verify",
+        failedCount === 0 ? "completed" : "failed",
+        0,
+        summary
+      );
+    }
     this.saveState(state);
   }
 
@@ -2947,8 +3005,8 @@ export class DagScheduler {
         id: revId,
         role: "code_reviewer",
         title: `Code Reviewer (r${round})`,
-        waveIndex: 90,
-        waveLabel: this.escCopy("Review", "Kiểm tra", "レビュー"),
+        waveIndex: 100 + (round - 1) * 2,
+        waveLabel: this.escCopy(`Review (r${round})`, `Kiểm tra (vòng ${round})`, `レビュー (r${round})`),
         model: reviewerModel,
         dependsOn: [],
         ownedPaths: state.touchedFiles,
@@ -3177,7 +3235,7 @@ export class DagScheduler {
             ...state.evidence.filter((e) => !e.passed).map((e) => `- [FAILED ${e.acId}] ${e.outputSummary.slice(-300)}`),
           ].join("\n"),
         },
-        waveIndex: 99 + round,
+        waveIndex: 1000 + round,
         status: "pending",
         attempts: 0,
         changedFiles: [],
@@ -3327,7 +3385,7 @@ export class DagScheduler {
       id: "final-acceptor",
       role: "acceptor",
       title: "Final Acceptor",
-      waveIndex: 99,
+      waveIndex: 900,
       waveLabel: this.escCopy("Approve", "Nghiệm thu", "最終確認"),
       model: reviewerModel,
       dependsOn: [],

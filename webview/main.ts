@@ -619,7 +619,7 @@ function syncComposerExecModeUI(): void {
   renderCheckpointDock();
   syncCliReadinessUI();
   if (isHarness) {
-    btnSend.disabled = false;
+    btnSend.disabled = harnessPanel.isRunning();
     btnStop.classList.toggle("hidden", !harnessPanel.isRunning());
   } else {
     btnStop.classList.toggle("hidden", !isStreaming);
@@ -633,6 +633,7 @@ const harnessPanel = createHarnessPanelController({
   getLocale: () => getUiLocale(),
   onRunningChange: (running) => {
     if (composerExecMode === "harness") {
+      btnSend.disabled = running;
       btnStop.classList.toggle("hidden", !running);
     }
   },
@@ -1873,10 +1874,32 @@ function renderTeamModelPickers(): void {
           teamLeadModelId = nextId;
           renderTeamModelPickers();
           post({ type: "orchestratorSetModels", leadModel: nextId });
+          if (harnessPanel.isRunning()) {
+            const curLoc = getUiLocale();
+            harnessPanel.showNotice(
+              curLoc === "vi"
+                ? "Model Lead mới sẽ áp dụng từ lượt chạy hoặc Resume kế tiếp."
+                : curLoc === "ja"
+                ? "新しい Lead モデルは次回実行または再開時から適用されます。"
+                : "New Lead model will apply on the next run or resume.",
+              "info"
+            );
+          }
         } else if (role === "worker" && nextId !== teamWorkerModelId) {
           teamWorkerModelId = nextId;
           renderTeamModelPickers();
           post({ type: "orchestratorSetModels", workerModel: nextId });
+          if (harnessPanel.isRunning()) {
+            const curLoc = getUiLocale();
+            harnessPanel.showNotice(
+              curLoc === "vi"
+                ? "Model Worker mới sẽ áp dụng từ lượt chạy hoặc Resume kế tiếp."
+                : curLoc === "ja"
+                ? "新しい Worker モデルは次回実行または再開時から適用されます。"
+                : "New Worker model will apply on the next run or resume.",
+              "info"
+            );
+          }
         }
       });
     });
@@ -2447,8 +2470,20 @@ function submitPrompt(): void {
   const text = promptInput.value;
   const trimmed = text.trim();
   if (composerExecMode === "harness") {
+    if (harnessPanel.isRunning()) {
+      const curLoc = getUiLocale();
+      harnessPanel.showNotice(
+        curLoc === "vi"
+          ? "Đang có lượt chạy Team AI. Hãy dừng hoặc chờ hoàn tất trước khi gửi yêu cầu mới (nội dung đã được giữ lại)."
+          : curLoc === "ja"
+          ? "Team AI が実行中です。停止または完了後に送信してください（入力内容は保持されています）。"
+          : "Team AI is currently running. Stop it or wait before sending a new task (your prompt was kept).",
+        "warn"
+      );
+      return;
+    }
     if (!trimmed) {
-      appendSystemNotice(t(getUiLocale(), "harnessEmptyPromptHint"));
+      harnessPanel.showNotice(t(getUiLocale(), "harnessEmptyPromptHint"), "warn");
       return;
     }
     if (promptHistory.length === 0 || promptHistory[promptHistory.length - 1] !== trimmed) {
@@ -2881,7 +2916,7 @@ function syncCliReadinessUI(): void {
       ? t(loc, "bootComposerPlaceholder")
       : t(loc, "composerPlaceholder");
   }
-  btnSend.disabled = isHarness ? false : !(isReady || isStarting);
+  btnSend.disabled = isHarness ? harnessPanel.isRunning() : !(isReady || isStarting);
 
   // Update central boot card inside #emptyState
   if (emptyReadyView && emptyBootView) {
