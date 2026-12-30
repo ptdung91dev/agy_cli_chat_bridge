@@ -1749,4 +1749,117 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  it("executes standalone node -e commands with POSIX escaping safely on Windows and stops auto-continue on HARNESS_GUARD", async () => {
+    const {
+      DagScheduler,
+      parseStandaloneNodeEval,
+      runShellCheck,
+    } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+
+    // Standalone parsing preserves regex escapes & unescapes \" without breaking on trailing chains
+    const sample = String.raw`node -e "const m=\"id=\\\"abc\\\"\".match(/id=\\\"([^\"]+)\\\"/)||[];if(m[1]!=='abc')process.exit(1);console.log('NODE_EVAL_OK',m[1]);"`;
+    assert.ok(parseStandaloneNodeEval(sample));
+    assert.equal(parseStandaloneNodeEval(`node -e "console.log(1)" && echo ok`), null);
+    assert.equal(parseStandaloneNodeEval(`node -e "console.log(1)" | cat`), null);
+
+    // End-to-end execution of escaped quotes, ||, regexes, and semicolons (fails in raw PS 5.1, passes here)
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-node-eval-"));
+    try {
+      const cmd = `node -e "const s='<div id=\\"x\\"></div>';const m=s.match(/\\bid=\\"([^\\"]+)\\"/g)||[];if(m.length!==1)process.exit(1);console.log('EVAL_PASS='+m.length);"`;
+      const res = await runShellCheck(cmd, ws, 15000);
+      assert.equal(res.exitCode, 0, res.output);
+      assert.match(res.output, /EVAL_PASS=1/);
+
+      // HARNESS_GUARD failures must NOT auto-continue in a loop
+      const sched = new DagScheduler({ workspaceRoot: ws });
+      const st = makeBaseRunState(ws, "run-guard-stop");
+      st.stage = "FAILED";
+      st.lastError = "fix-r1: Bị chặn bởi HARNESS_GUARD khi cố sửa .agy-run/spec.json";
+      st.autoContinueAttempts = 0;
+      assert.equal(sched.canAutoContinueState(st), false);
+
+      // Turbo mode must NOT auto-approve NEEDS_COORDINATOR escalations targeting .agy-run/ or HARNESS_GUARD
+      const schedTurbo = new DagScheduler({ workspaceRoot: ws, callbacks: { isTurboMode: () => true } });
+      schedTurbo.runner.run = async () => ({
+        report: {
+          status: "NEEDS_COORDINATOR",
+          summary: "Blocked by HARNESS_GUARD on .agy-run/spec.json",
+          changedFiles: [],
+          checksRun: [],
+          risks: [],
+          escalation: { reason: "HARNESS_GUARD denied write", targetPathOrCmd: ".agy-run/run-1/spec.json" },
+        },
+        rawResponse: "",
+        exitCode: 0,
+        quotaExceeded: false,
+        timedOut: false,
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+      });
+      const stEsc = makeBaseRunState(ws, "run-turbo-guard");
+      stEsc.stage = "G5_EXECUTE";
+      stEsc.tasks = [
+        {
+          task: {
+            id: "fix-r1",
+            title: "fix",
+            role: "fix",
+            requirementIds: ["R1"],
+            dependsOn: [],
+            ownedPaths: ["**"],
+            forbiddenPaths: [],
+            brief: "fix",
+          },
+          waveIndex: 1001,
+          status: "pending",
+          attempts: 0,
+          changedFiles: [],
+          tokensUsed: 0,
+        },
+      ];
+      fs.mkdirSync(schedTurbo.getRunDir(stEsc.runId), { recursive: true });
+      const escOk = await schedTurbo.executeSingleTask(stEsc, stEsc.tasks[0], ["**"], "worker-model", true);
+      assert.equal(escOk, false);
+      assert.equal(stEsc.tasks[0].status, "needs_coordinator");
+      assert.equal(stEsc.tasks[0].attempts, 1);
+
+      // Cumulative activeElapsedMs: pauses stop counting, reloads recover unflushed segments, and resume continues accumulating
+      const segStart = Date.now() - 45_000;
+      const stTimer = makeBaseRunState(ws, "run-timer-cumul");
+      stTimer.stage = "WAITING_USER";
+      stTimer.activeElapsedMs = 120_000;
+      stTimer.activeSegmentStartedAt = segStart;
+      stTimer.updatedAt = new Date(segStart + 30_000).toISOString();
+      stTimer.agents = [
+        {
+          id: "fix-r1",
+          role: "worker",
+          title: "fix",
+          waveIndex: 1001,
+          status: "running",
+          dependsOn: [],
+          ownedPaths: ["**"],
+          tokens: 10,
+          activeElapsedMs: 60_000,
+          startedAt: new Date(segStart).toISOString(),
+          tools: [],
+        },
+      ];
+      sched.recoverUnflushedActiveElapsed(stTimer);
+      assert.equal(stTimer.activeElapsedMs, 150_000);
+      assert.equal(stTimer.activeSegmentStartedAt, undefined);
+      assert.equal(stTimer.agents[0].activeElapsedMs, 90_000);
+      assert.equal(stTimer.agents[0].status, "stopped");
+      // Calling reconcileStateForContinue must not double-count the flushed agent duration
+      sched.reconcileStateForContinue(stTimer);
+      assert.equal(stTimer.stage, "G1_SPEC");
+      assert.equal(stTimer.activeElapsedMs, 150_000);
+      assert.equal(stTimer.agents[0].activeElapsedMs, 90_000);
+      sched.setStage(stTimer, "PAUSED_QUOTA");
+      assert.equal(stTimer.stage, "PAUSED_QUOTA");
+      assert.equal(stTimer.activeElapsedMs, 150_000);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
 });

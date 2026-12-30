@@ -355,3 +355,45 @@ export function groupModelsByFamily(models: ModelOption[]): GroupedModelFamily[]
   }
   return Array.from(groups.values());
 }
+
+/**
+ * Format token counts compactly across thousands (k), millions (M), and billions (B).
+ */
+export function formatCompactTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return "0";
+  const roundCompact = (val: number): number => {
+    const decimals = val >= 100 ? 0 : val >= 10 ? 1 : 2;
+    return Number(val.toFixed(decimals));
+  };
+  if (tokens >= 1_000_000_000) {
+    const b = roundCompact(tokens / 1_000_000_000);
+    if (b >= 1000) return "1T";
+    return `${b}B`;
+  }
+  if (tokens >= 1_000_000) {
+    const m = roundCompact(tokens / 1_000_000);
+    if (m >= 1000) return "1B";
+    return `${m}M`;
+  }
+  if (tokens >= 1_000) {
+    const k = Math.round(tokens / 1_000);
+    if (k >= 1000) return "1M";
+    return `${k}k`;
+  }
+  return String(Math.round(tokens));
+}
+
+/**
+ * Format elapsed active milliseconds into compact human-readable duration (s, XmYYs, XhYYmZZs).
+ */
+export function formatElapsedDuration(ms: number): string {
+  const totalSec = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
+  if (totalSec < 60) return `${totalSec}s`;
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) {
+    return `${hours}h${String(mins).padStart(2, "0")}m${String(secs).padStart(2, "0")}s`;
+  }
+  return `${mins}m${String(secs).padStart(2, "0")}s`;
+}

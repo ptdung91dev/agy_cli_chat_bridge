@@ -323,6 +323,7 @@ export interface HarnessAgentNode {
   resultSummary?: string;
   currentActivity?: string;
   tokens: number;
+  activeElapsedMs?: number;
   startedAt?: string;
   finishedAt?: string;
   tools: HarnessToolEntry[];

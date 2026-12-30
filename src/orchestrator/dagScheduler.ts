@@ -37,6 +37,7 @@ import {
   isDbMutatingCommand,
   type PermissionPolicy,
 } from "../shared/permissionPolicy.js";
+import { formatCompactTokens } from "../shared/chatFeatures.js";
 import type { UiLocale } from "../shared/i18n.js";
 import type { ContextTag, ImageAttachmentInput } from "../shared/types.js";
 import type {
@@ -294,6 +295,55 @@ interface ShellCheckHooks {
   onExit?: (pid: number) => void;
 }
 
+export function parseStandaloneNodeEval(command: string): string | null {
+  const trimmed = command.trim();
+  const head = trimmed.match(/^node(?:\.exe)?\s+(?:-e|--eval)\s+/i);
+  if (!head) return null;
+  const start = head[0].length;
+  const quote = trimmed[start];
+  if (quote !== '"' && quote !== "'") return null;
+
+  let code = "";
+  let i = start + 1;
+  while (i < trimmed.length) {
+    const ch = trimmed[i];
+    if (quote === '"') {
+      if (ch === "\\") {
+        const next = trimmed[i + 1];
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          code += next;
+          i += 2;
+          continue;
+        }
+        code += ch;
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        // Ensure nothing trails after the closing quote (no extra args, pipes, or redirects)
+        if (trimmed.slice(i + 1).trim().length > 0) return null;
+        return code;
+      }
+      code += ch;
+      i++;
+    } else {
+      if (ch === "'") {
+        // PowerShell single-quoted escaped quote ('')
+        if (trimmed[i + 1] === "'") {
+          code += "'";
+          i += 2;
+          continue;
+        }
+        if (trimmed.slice(i + 1).trim().length > 0) return null;
+        return code;
+      }
+      code += ch;
+      i++;
+    }
+  }
+  return null;
+}
+
 function runSingleShellCommand(
   command: string,
   cwd: string,
@@ -305,6 +355,8 @@ function runSingleShellCommand(
     let stderr = "";
     let settled = false;
     const maxLen = 4 * 1024 * 1024;
+    const nodeEvalCode =
+      process.platform === "win32" ? parseStandaloneNodeEval(command) : null;
     const psCommand =
       process.platform === "win32" &&
       /^\s*Test-Path\b/i.test(command) &&
@@ -312,7 +364,14 @@ function runSingleShellCommand(
         ? `if (-not (${command.trim()})) { exit 1 }`
         : command;
     const child =
-      process.platform === "win32"
+      nodeEvalCode !== null
+        ? spawn("node", ["-e", nodeEvalCode], {
+            cwd,
+            windowsHide: true,
+            shell: false,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
+        : process.platform === "win32"
         ? spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psCommand], {
             cwd,
             windowsHide: true,
@@ -623,6 +682,10 @@ export async function runShellCheck(
   timeoutMs: number = 120000,
   hooks?: ShellCheckHooks & { isCancelled?: () => boolean }
 ): Promise<{ exitCode: number; output: string }> {
+  // On Windows, execute standalone `node -e "..."` directly via node without PowerShell 5.1 quote mangling
+  if (process.platform === "win32" && parseStandaloneNodeEval(command) !== null) {
+    return runSingleShellCommand(command, cwd, timeoutMs, hooks);
+  }
   // On Windows PowerShell 5.1, preserve `;` inside stateful commands using `$vars`
   // while still splitting top-level `&&` chains so fail-fast works.
   const hasPsVar = process.platform === "win32" && /\$/.test(command);
@@ -930,6 +993,35 @@ export class DagScheduler {
     state.activeSegmentStartedAt = this.activeSegmentStartedAt ?? undefined;
   }
 
+  private flushAgentActiveElapsed(node: HarnessAgentNode, endIso: string): void {
+    if (node.status !== "running" || !node.startedAt) return;
+    const startMs = Date.parse(node.startedAt);
+    const endMs = Date.parse(endIso);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+      node.activeElapsedMs = (node.activeElapsedMs ?? 0) + (endMs - startMs);
+    }
+  }
+
+  private recoverUnflushedActiveElapsed(state: RunState): void {
+    if (typeof state.activeSegmentStartedAt === "number") {
+      const endMs = Date.parse(state.updatedAt || "");
+      if (Number.isFinite(endMs) && endMs > state.activeSegmentStartedAt) {
+        state.activeElapsedMs =
+          (state.activeElapsedMs ?? 0) + (endMs - state.activeSegmentStartedAt);
+      }
+      state.activeSegmentStartedAt = undefined;
+    }
+    const fallbackEndIso = state.updatedAt || new Date().toISOString();
+    for (const ag of state.agents || []) {
+      if (ag.status === "running") {
+        this.flushAgentActiveElapsed(ag, fallbackEndIso);
+        ag.status = "stopped";
+        ag.pid = undefined;
+        ag.finishedAt = fallbackEndIso;
+      }
+    }
+  }
+
   private locale(): UiLocale {
     return this.options.callbacks?.getLocale?.() ?? "en";
   }
@@ -1015,6 +1107,18 @@ export class DagScheduler {
       if (info.ownedPaths) node.ownedPaths = info.ownedPaths;
       if (info.directiveSummary) node.directiveSummary = info.directiveSummary.slice(0, 180);
       if (info.status === "running") {
+        if (
+          prevStatus !== "running" &&
+          node.activeElapsedMs === undefined &&
+          node.startedAt &&
+          node.finishedAt
+        ) {
+          const prevStart = Date.parse(node.startedAt);
+          const prevEnd = Date.parse(node.finishedAt);
+          if (Number.isFinite(prevStart) && Number.isFinite(prevEnd) && prevEnd >= prevStart) {
+            node.activeElapsedMs = prevEnd - prevStart;
+          }
+        }
         node.finishedAt = undefined;
         node.pid = undefined;
         node.recovered = false;
@@ -1061,8 +1165,8 @@ export class DagScheduler {
     if ((state.autoContinueAttempts ?? 0) >= maxAuto) return false;
     if (state.stage === "FAILED") {
       const err = String(state.lastError || "");
-      // Never auto-continue past scope/security/lease violations
-      if (/out-of-scope|ngoài phạm vi|許可範囲外|acquire canonical path lease|khóa phạm vi|パスロック/i.test(err)) {
+      // Never auto-continue past scope/security/lease/control-plane guard violations
+      if (/out-of-scope|ngoài phạm vi|許可範囲外|acquire canonical path lease|khóa phạm vi|パスロック|HARNESS_GUARD/i.test(err)) {
         return false;
       }
       return true;
@@ -1098,8 +1202,12 @@ export class DagScheduler {
   ): void {
     const node = state.agents?.find((a) => a.id === id);
     if (!node) return;
+    const nowIso = new Date().toISOString();
+    if (status !== "running") {
+      this.flushAgentActiveElapsed(node, nowIso);
+    }
     node.status = status;
-    node.finishedAt = new Date().toISOString();
+    node.finishedAt = nowIso;
     node.pid = undefined;
     if (typeof tokens === "number") {
       node.tokens += tokens;
@@ -1151,6 +1259,7 @@ export class DagScheduler {
     const now = new Date().toISOString();
     for (const a of state.agents || []) {
       if (a.status === "running") {
+        this.flushAgentActiveElapsed(a, now);
         a.status = stopped ? "stopped" : "failed";
         a.pid = undefined;
         a.finishedAt = now;
@@ -1553,6 +1662,14 @@ export class DagScheduler {
       if (wasRequeued) {
         const ag = state.agents?.find((a) => a.id === t.task.id);
         if (ag) {
+          this.flushAgentActiveElapsed(ag, nowIso);
+          if (ag.activeElapsedMs === undefined && ag.startedAt && ag.finishedAt) {
+            const s = Date.parse(ag.startedAt);
+            const e = Date.parse(ag.finishedAt);
+            if (Number.isFinite(s) && Number.isFinite(e) && e >= s) {
+              ag.activeElapsedMs = e - s;
+            }
+          }
           ag.status = "pending";
           ag.pid = undefined;
           ag.finishedAt = undefined;
@@ -1566,10 +1683,16 @@ export class DagScheduler {
 
     for (const a of state.agents || []) {
       if (a.status === "running") {
+        this.flushAgentActiveElapsed(a, nowIso);
         a.status = "stopped";
         a.pid = undefined;
         a.finishedAt = nowIso;
       }
+    }
+
+    if (TERMINAL_OR_PAUSED_STAGES.has(state.stage)) {
+      state.stage =
+        state.tasks.length > 0 ? "G5_EXECUTE" : state.specHash ? "G3_PLAN" : "G1_SPEC";
     }
 
     if (
@@ -1610,7 +1733,18 @@ export class DagScheduler {
   }
 
   private saveState(state: RunState): void {
-    state.updatedAt = new Date().toISOString();
+    const nowMs = Date.now();
+    if (
+      this.isDriving &&
+      this.activeState?.runId === state.runId &&
+      this.activeSegmentStartedAt !== null
+    ) {
+      state.activeElapsedMs =
+        (state.activeElapsedMs ?? 0) + Math.max(0, nowMs - this.activeSegmentStartedAt);
+      this.activeSegmentStartedAt = nowMs;
+      state.activeSegmentStartedAt = nowMs;
+    }
+    state.updatedAt = new Date(nowMs).toISOString();
     this.activeState = state;
     writeJsonAtomic(this.getStatePath(state.runId), state);
     this.options.callbacks?.onStateChanged?.(state);
@@ -1631,6 +1765,7 @@ export class DagScheduler {
       const nowIso = new Date().toISOString();
       for (const a of state.agents || []) {
         if (a.status === "running") {
+          this.flushAgentActiveElapsed(a, nowIso);
           a.status = "stopped";
           a.pid = undefined;
           a.finishedAt = nowIso;
@@ -1657,10 +1792,11 @@ export class DagScheduler {
       this.stopRequested = true;
       stopRunningAgents();
       void this.runner.killAllForRun(state.runId);
+      const capLabel = formatCompactTokens(this.maxRunTokens);
       state.lastError = this.escCopy(
-        `Safety cap reached: session token usage exceeded ${Math.round(this.maxRunTokens / 1000)}k tokens.`,
-        `Đã tự dừng an toàn: lượt chạy này vượt giới hạn ${Math.round(this.maxRunTokens / 1000)}k token.`,
-        `安全上限により停止しました: 今回のトークン使用量が ${Math.round(this.maxRunTokens / 1000)}k を超えました。`
+        `Safety cap reached: session token usage exceeded ${capLabel} tokens.`,
+        `Đã tự dừng an toàn: lượt chạy này vượt giới hạn ${capLabel} token.`,
+        `安全上限により停止しました: 今回のトークン使用量が ${capLabel} を超えました。`
       );
       this.recordMilestone(state, "warn", state.lastError);
       this.setStage(state, "PAUSED_QUOTA");
@@ -1687,6 +1823,9 @@ export class DagScheduler {
 
   private setStage(state: RunState, stage: RunStage): void {
     state.stage = stage;
+    if (TERMINAL_OR_PAUSED_STAGES.has(stage) && this.activeSegmentStartedAt !== null) {
+      this.flushActiveElapsed(state, false);
+    }
     this.saveState(state);
   }
 
@@ -1812,6 +1951,7 @@ export class DagScheduler {
     this.manuallyStoppedTasks.clear();
     this.siblingCancelledTasks.clear();
     this.leaseManager.releaseAllForRun(runId);
+    this.recoverUnflushedActiveElapsed(state);
     this.reconcileStateForContinue(state);
     this.saveState(state);
     ensureHarnessHookInstalled(this.options.workspaceRoot, this.options.extensionRoot);
@@ -1862,11 +2002,13 @@ export class DagScheduler {
           t.lastError = "Stopped by user (Stop All).";
         }
       }
+      const stopNowIso = new Date().toISOString();
       for (const a of state.agents || []) {
         if (a.status === "running") {
+          this.flushAgentActiveElapsed(a, stopNowIso);
           a.status = "stopped";
           a.pid = undefined;
-          a.finishedAt = new Date().toISOString();
+          a.finishedAt = stopNowIso;
         }
       }
       const touchedSet = new Set<string>(state.touchedFiles);
@@ -1886,6 +2028,8 @@ export class DagScheduler {
       state.stage = "STOPPED";
       if (this.activeState?.runId === targetRunId) {
         this.flushActiveElapsed(state, false);
+      } else {
+        this.recoverUnflushedActiveElapsed(state);
       }
       state.activeWorker = undefined;
       state.phaseDetail = this.escCopy("Stopped by user.", "Đã dừng theo yêu cầu.", "ユーザーにより停止されました。");
@@ -1926,16 +2070,20 @@ export class DagScheduler {
         t.finishedAt = new Date().toISOString();
       }
     }
+    const abortNowIso = new Date().toISOString();
     for (const a of state.agents || []) {
       if (a.status === "running") {
+        this.flushAgentActiveElapsed(a, abortNowIso);
         a.status = "stopped";
         a.pid = undefined;
-        a.finishedAt = new Date().toISOString();
+        a.finishedAt = abortNowIso;
       }
     }
     state.stage = "STOPPED";
     if (isActiveRun) {
       this.flushActiveElapsed(state, false);
+    } else {
+      this.recoverUnflushedActiveElapsed(state);
     }
     state.activeWorker = undefined;
     state.phaseDetail = this.escCopy("Aborted by user.", "Đã hủy theo yêu cầu.", "ユーザーにより中止されました。");
@@ -2006,6 +2154,7 @@ export class DagScheduler {
     const reviewerModel = this.options.reviewerModel || "gemini-4-neon-medium";
     const gen = ++this.driveGeneration;
     this.isDriving = true;
+    this.recoverUnflushedActiveElapsed(state);
     this.sessionBaselineActiveMs = state.activeElapsedMs ?? 0;
     this.sessionBaselineTokens = state.usage.totalTokens;
     this.activeSegmentStartedAt = Date.now();
@@ -2052,6 +2201,41 @@ export class DagScheduler {
             if (!ok) stoppedMidway = true;
           }
           if (!stoppedMidway && !this.checkCircuitBreakers(state)) return state;
+
+          // Stale-evidence recovery: when resuming with pending fix-* tasks, re-run the 0-token machine
+          // checks first. If they now pass (e.g. earlier failure was a harness/shell-quoting false negative),
+          // retire the obsolete fix tasks instead of sending a worker after an unfixable finding.
+          if (
+            !stoppedMidway &&
+            state.tasks.some((t) => t.task.role === "fix" && t.status === "pending") &&
+            state.evidence.some((e) => !e.passed)
+          ) {
+            await this.runAcceptanceChecks(state);
+            if (this.isStopped(state.runId)) return state;
+            if (!state.evidence.some((e) => !e.passed)) {
+              for (const t of state.tasks) {
+                if (t.task.role === "fix" && t.status === "pending") {
+                  t.status = "completed";
+                  t.lastError = undefined;
+                  const ag = state.agents?.find((a) => a.id === t.task.id);
+                  if (ag) {
+                    this.finishAgent(
+                      state,
+                      t.task.id,
+                      "completed",
+                      0,
+                      this.escCopy("Checks now pass", "Kiểm tra đã đạt", "検証は合格済み")
+                    );
+                  }
+                }
+              }
+              this.appendLedger(
+                state.runId,
+                "Pending fix task(s) retired: re-run machine checks all pass (stale failing evidence was a false negative)."
+              );
+              this.saveState(state);
+            }
+          }
 
           // G4 + G5: Execute waves with Lease + Snapshot + 2-tier audit
           if (!stoppedMidway) {
@@ -2141,6 +2325,11 @@ export class DagScheduler {
           this.markPriorFailedNodesRecovered(state);
           this.reconcileStateForContinue(state);
           state.lastError = undefined;
+          // Restart active segment timer after transient FAILED/WAITING_USER pause
+          if (this.activeSegmentStartedAt === null) {
+            this.activeSegmentStartedAt = Date.now();
+            state.activeSegmentStartedAt = this.activeSegmentStartedAt;
+          }
           const autoMsg = this.escCopy(
             `Auto-continuing (${state.autoContinueAttempts}/${maxAuto}) after recoverable error...`,
             `Tự động tiếp tục (${state.autoContinueAttempts}/${maxAuto}) sau lỗi có thể khắc phục...`,
@@ -3585,8 +3774,12 @@ export class DagScheduler {
       }
 
       if (res.report?.status === "NEEDS_COORDINATOR") {
-        if (this.isTurboMode() && tState.attempts < 3) {
-          const autoReason = res.report.escalation?.reason || res.report.summary || "Auto-approved";
+        const autoReason = res.report.escalation?.reason || res.report.summary || "Auto-approved";
+        const autoTarget = String(res.report.escalation?.targetPathOrCmd || "");
+        const isControlPlaneGuard = /HARNESS_GUARD|\.agy-run[\\/]|(?:^|[\s"'`])\.git[\\/]/i.test(
+          `${autoReason} ${autoTarget}`
+        );
+        if (this.isTurboMode() && tState.attempts < 3 && !isControlPlaneGuard) {
           state.escalations.push({
             id: `esc-${task.id}-${Date.now()}`,
             runId: state.runId,
@@ -4177,6 +4370,7 @@ export class DagScheduler {
           forbiddenPaths: [],
           brief: [
             "Fix ONLY these blocking findings and failing checks:",
+            "NEVER edit or create files under .agy-run/ or .git/ (HARNESS_GUARD strictly blocks all control-plane writes). If a check fails purely due to shell-quoting/syntax in spec.json rather than a defect in workspace code, do NOT touch .agy-run/; report BLOCKED explaining the quoting issue.",
             ...blocking.map((b) => `- [${b.severity}] ${b.file || ""}:${b.line || ""} ${b.message} -> ${b.fix}`),
             ...state.evidence.filter((e) => !e.passed).map((e) => `- [FAILED ${e.acId}] ${e.outputSummary.slice(-300)}`),
           ].join("\n"),

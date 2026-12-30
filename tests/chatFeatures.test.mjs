@@ -34,6 +34,8 @@ describe("chatFeatures", async () => {
     shouldAttemptYoloRestore,
     shouldPreventYoloDowngrade,
     partitionToolCallsForDisplay,
+    formatCompactTokens,
+    formatElapsedDuration,
   } = await loadBundledModule("src/shared/chatFeatures.ts");
 
   describe("Cursor position detection for multi-line inputs", () => {
@@ -417,6 +419,29 @@ describe("chatFeatures", async () => {
         "fallback_opt"
       );
       assert.equal(pickAutoApprovePermissionOption([]), null);
+    });
+  });
+
+  describe("Compact token & cumulative duration formatting", () => {
+    it("formats tokens across raw, thousands (k), millions (M), and billions (B) cleanly", () => {
+      assert.equal(formatCompactTokens(0), "0");
+      assert.equal(formatCompactTokens(-5), "0");
+      assert.equal(formatCompactTokens(850), "850");
+      assert.equal(formatCompactTokens(30939), "31k");
+      assert.equal(formatCompactTokens(999600), "1M");
+      assert.equal(formatCompactTokens(1891000), "1.89M");
+      assert.equal(formatCompactTokens(12340000), "12.3M");
+      assert.equal(formatCompactTokens(150200000), "150M");
+      assert.equal(formatCompactTokens(999600000), "1B");
+      assert.equal(formatCompactTokens(1250000000), "1.25B");
+      assert.equal(formatCompactTokens(25600000000), "25.6B");
+    });
+
+    it("formats elapsed duration across seconds, minutes, and hours", () => {
+      assert.equal(formatElapsedDuration(0), "0s");
+      assert.equal(formatElapsedDuration(45_000), "45s");
+      assert.equal(formatElapsedDuration(157_000), "2m37s");
+      assert.equal(formatElapsedDuration(3_903_000), "1h05m03s");
     });
   });
 });

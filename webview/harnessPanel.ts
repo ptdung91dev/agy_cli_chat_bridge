@@ -4,6 +4,7 @@ import type {
   RunStage,
   RunState,
 } from "../src/orchestrator/types.js";
+import { formatCompactTokens, formatElapsedDuration } from "../src/shared/chatFeatures.js";
 import { t, type UiLocale, type UiMessageKey } from "../src/shared/i18n.js";
 import type { WebviewToExtensionMessage } from "../src/shared/types.js";
 import { escapeHtml } from "./markdown.js";
@@ -118,34 +119,51 @@ function getRoleLabelKey(role: HarnessAgentNode["role"]): UiMessageKey {
 }
 
 function formatElapsedMs(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  if (totalSec < 60) return `${totalSec}s`;
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return `${mins}m${String(secs).padStart(2, "0")}s`;
+  return formatElapsedDuration(ms);
 }
 
-function formatDuration(startIso?: string, endIso?: string): string {
-  if (!startIso) return "";
-  const end = endIso ? Date.parse(endIso) : Date.now();
-  return formatElapsedMs(end - Date.parse(startIso));
+function computeAgentElapsedMs(node: HarnessAgentNode, isRunning: boolean): number | null {
+  const base = typeof node.activeElapsedMs === "number" ? node.activeElapsedMs : 0;
+  if (isRunning && node.startedAt) {
+    const startMs = Date.parse(node.startedAt);
+    if (Number.isFinite(startMs)) {
+      return base + Math.max(0, Date.now() - startMs);
+    }
+  }
+  if (typeof node.activeElapsedMs === "number") {
+    return node.activeElapsedMs;
+  }
+  if (node.startedAt) {
+    const startMs = Date.parse(node.startedAt);
+    const endMs = node.finishedAt ? Date.parse(node.finishedAt) : isRunning ? Date.now() : NaN;
+    if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+      return Math.max(0, endMs - startMs);
+    }
+  }
+  return null;
+}
+
+function formatAgentDuration(node: HarnessAgentNode): string {
+  const elapsed = computeAgentElapsedMs(node, node.status === "running");
+  return elapsed !== null ? formatElapsedMs(elapsed) : "";
 }
 
 function computeRunElapsedMs(run: RunState, running: boolean): number {
-  if (!running && typeof run.activeElapsedMs === "number" && run.activeElapsedMs > 0) {
-    return run.activeElapsedMs;
-  }
   if (running && typeof run.activeSegmentStartedAt === "number") {
     return (run.activeElapsedMs ?? 0) + Math.max(0, Date.now() - run.activeSegmentStartedAt);
+  }
+  if (!running && typeof run.activeElapsedMs === "number") {
+    return run.activeElapsedMs;
+  }
+  if (typeof run.activeElapsedMs === "number") {
+    return run.activeElapsedMs;
   }
   const end = running ? Date.now() : Date.parse(run.updatedAt);
   return Math.max(0, end - Date.parse(run.createdAt));
 }
 
 function formatShortTokens(tokens: number): string {
-  if (!tokens) return "0";
-  if (tokens >= 1000) return `${Math.round(tokens / 1000)}k`;
-  return String(tokens);
+  return formatCompactTokens(tokens);
 }
 
 function formatShortTime(iso: string): string {
@@ -654,8 +672,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         cardEl?.querySelectorAll<HTMLElement>("[data-h-agent-elapsed]").forEach((el) => {
           const agentId = el.dataset.hAgentElapsed;
           const ag = activeRun.agents?.find((a) => a.id === agentId);
-          if (ag && ag.status === "running" && ag.startedAt) {
-            el.textContent = formatDuration(ag.startedAt);
+          if (ag && ag.status === "running") {
+            el.textContent = formatAgentDuration(ag);
           }
         });
       }, 1000);
@@ -1125,7 +1143,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       node.id === "triage"
         ? node.title || (locale === "vi" ? "Phân loại yêu cầu" : locale === "ja" ? "依頼トリアージ" : "AI Triage")
         : t(locale, getRoleLabelKey(node.role));
-    const dur = formatDuration(node.startedAt, node.finishedAt);
+    const dur = formatAgentDuration(node);
     const cmdText =
       node.currentActivity ||
       (node.dependsOn.length > 0 ? t(locale, "harnessWaitsFor", { deps: node.dependsOn.join(", ") }) : node.title || "-");
