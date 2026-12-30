@@ -1502,4 +1502,175 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  it("skips spec-skeptic and planner via AI complexity assessment and reuses conversationId on refinement rounds", async () => {
+    const { DagScheduler } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-adaptive-"));
+    try {
+      fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+      fs.writeFileSync(path.join(ws, "src", "pdf.ts"), "export const zoom = 1;\n", "utf8");
+
+      const sched = new DagScheduler({ workspaceRoot: ws });
+
+      // Part A: AI says small with valid suggestedTasks -> skips skeptic & planner, removes pending skeptic node
+      const callsA = [];
+      sched.runner.run = async (opts) => {
+        callsA.push(opts.taskId);
+        return {
+          report: null,
+          structuredOutput: {
+            runId: opts.runId,
+            version: 1,
+            originalRequest: "Long description of two small PDF tweaks exceeding 150 chars...",
+            interpretation: "Fix PDF unfocus style and scroll zoom",
+            goals: ["Fix PDF"],
+            nonGoals: [],
+            assumptions: [],
+            requirements: [
+              {
+                id: "R1",
+                text: "Fix unfocus & scroll zoom",
+                priority: "must",
+                changeLocations: [{ path: "src/pdf.ts", kind: "modify" }],
+                acceptance: [{ id: "AC1", how: "static", check: "src/pdf.ts", expect: "exists" }],
+              },
+            ],
+            constraints: [],
+            sharedFiles: [],
+            openQuestions: [],
+            complexity: {
+              tier: "small",
+              score: 2,
+              reason: "Isolated change in single file",
+              skipSpecReview: true,
+              skipPlanner: true,
+              skipFinalAcceptor: true,
+              suggestedMaxReviewRounds: 1,
+              suggestedTasks: [
+                {
+                  id: "T1",
+                  title: "Fix PDF",
+                  role: "worker",
+                  requirementIds: ["R1"],
+                  dependsOn: [],
+                  ownedPaths: ["src/pdf.ts"],
+                  forbiddenPaths: [],
+                  brief: "Fix unfocus style and zoom",
+                },
+              ],
+            },
+          },
+          rawResponse: "",
+          conversationId: "conv-small-1",
+          exitCode: 0,
+          quotaExceeded: false,
+          timedOut: false,
+          usage: { inputTokens: 100, outputTokens: 50, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 150 },
+        };
+      };
+
+      const stA = makeBaseRunState(ws, "run-adaptive-small");
+      stA.flowTier = "medium"; // simulate initial length-based guess
+      fs.mkdirSync(sched.getRunDir(stA.runId), { recursive: true });
+      const okA = await sched.runSpecStage(stA, "w-model", "r-model");
+      assert.equal(okA, true);
+      assert.deepEqual(callsA, ["spec-r1"], "spec-skeptic must be skipped");
+      assert.equal(stA.flowTier, "small");
+      assert.equal(stA.maxReviewRounds, 1);
+      assert.equal(stA.tasks.length, 1, "suggestedTasks must be pre-scheduled so Planner is skipped");
+      assert.equal(stA.tasks[0].task.id, "T1");
+      assert.equal(
+        stA.agents.some((a) => a.id.startsWith("spec-skeptic-")),
+        false,
+        "pending spec-skeptic placeholder must be removed when skipped"
+      );
+
+      // Part B: medium refinement round 2 reuses conversationId for both spec_writer and spec_reviewer
+      const callsB = [];
+      sched.runner.run = async (opts) => {
+        callsB.push({ taskId: opts.taskId, resumeConversationId: opts.resumeConversationId });
+        if (opts.taskId.startsWith("spec-skeptic-")) {
+          const isR1 = opts.taskId === "spec-skeptic-r1";
+          return {
+            report: null,
+            structuredOutput: {
+              findings: isR1
+                ? [
+                    {
+                      id: "f1",
+                      lens: "spec",
+                      severity: "major",
+                      file: "src/pdf.ts",
+                      evidence: "export const zoom = 1;",
+                      message: "Clarify zoom bounds",
+                      fix: "Specify min/max zoom",
+                    },
+                  ]
+                : [],
+            },
+            rawResponse: "",
+            conversationId: isR1 ? "conv-skep-1" : "conv-skep-2",
+            exitCode: 0,
+            quotaExceeded: false,
+            timedOut: false,
+            usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+          };
+        }
+        const isR1 = opts.taskId === "spec-r1";
+        return {
+          report: null,
+          structuredOutput: {
+            runId: opts.runId,
+            version: isR1 ? 1 : 2,
+            originalRequest: "Medium change",
+            interpretation: "Medium change",
+            goals: ["g1"],
+            nonGoals: [],
+            assumptions: [],
+            requirements: [
+              {
+                id: "R1",
+                text: "Update pdf",
+                priority: "must",
+                changeLocations: [{ path: "src/pdf.ts", kind: "modify" }],
+                acceptance: [{ id: "AC1", how: "static", check: "src/pdf.ts", expect: "exists" }],
+              },
+            ],
+            constraints: [],
+            sharedFiles: [],
+            openQuestions: [],
+            complexity: {
+              tier: "medium",
+              score: 5,
+              reason: "Needs 1 review pass",
+              skipSpecReview: false,
+              skipPlanner: false,
+              skipFinalAcceptor: false,
+              suggestedMaxReviewRounds: 2,
+            },
+          },
+          rawResponse: "",
+          conversationId: isR1 ? "conv-spec-1" : "conv-spec-2",
+          exitCode: 0,
+          quotaExceeded: false,
+          timedOut: false,
+          usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+        };
+      };
+
+      const stB = makeBaseRunState(ws, "run-adaptive-warm");
+      stB.flowTier = "medium";
+      fs.mkdirSync(sched.getRunDir(stB.runId), { recursive: true });
+      const okB = await sched.runSpecStage(stB, "w-model", "r-model");
+      assert.equal(okB, true);
+      assert.deepEqual(callsB, [
+        { taskId: "spec-r1", resumeConversationId: undefined },
+        { taskId: "spec-skeptic-r1", resumeConversationId: undefined },
+        { taskId: "spec-r2", resumeConversationId: "conv-spec-1" },
+        { taskId: "spec-skeptic-r2", resumeConversationId: "conv-skep-1" },
+      ]);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
 });

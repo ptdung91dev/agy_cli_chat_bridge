@@ -25,6 +25,7 @@ import {
   computeSpecHash,
   filterFindingsWithEvidence,
   pathsMayOverlap,
+  resolveEffectiveComplexity,
   validateAndScheduleDag,
   validateSpec,
 } from "./specValidator.js";
@@ -114,6 +115,37 @@ const SPEC_JSON_SCHEMA: Record<string, unknown> = {
     constraints: { type: "array", items: { type: "string" } },
     sharedFiles: { type: "array", items: { type: "string" } },
     openQuestions: { type: "array", items: { type: "string" } },
+    complexity: {
+      type: "object",
+      properties: {
+        tier: { type: "string", enum: ["small", "medium", "large"] },
+        score: { type: "integer" },
+        reason: { type: "string" },
+        skipSpecReview: { type: "boolean" },
+        skipPlanner: { type: "boolean" },
+        skipFinalAcceptor: { type: "boolean" },
+        suggestedMaxReviewRounds: { type: "integer" },
+        suggestedTasks: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              title: { type: "string" },
+              role: { type: "string", enum: ["contract", "worker", "integrate", "fix"] },
+              requirementIds: { type: "array", items: { type: "string" } },
+              dependsOn: { type: "array", items: { type: "string" } },
+              ownedPaths: { type: "array", items: { type: "string" } },
+              forbiddenPaths: { type: "array", items: { type: "string" } },
+              doneCheck: { type: "string" },
+              brief: { type: "string" },
+            },
+            required: ["id", "title", "role", "requirementIds", "dependsOn", "ownedPaths", "forbiddenPaths", "brief"],
+          },
+        },
+      },
+      required: ["tier", "score", "reason"],
+    },
   },
   required: [
     "runId",
@@ -1963,8 +1995,46 @@ export class DagScheduler {
     }
   }
 
+  private registerScheduledDag(
+    state: RunState,
+    dag: TaskDag,
+    waves: TaskDag["tasks"][]
+  ): void {
+    writeJsonAtomic(path.join(this.getRunDir(state.runId), "plan.json"), dag);
+    state.tasks = [];
+    waves.forEach((wave, waveIndex) => {
+      for (const task of wave) {
+        state.tasks.push({
+          task,
+          waveIndex,
+          status: "pending",
+          attempts: 0,
+          changedFiles: [],
+          tokensUsed: 0,
+        });
+      }
+    });
+    this.writeSharedBriefing(state);
+    for (const tState of state.tasks) {
+      this.upsertAgent(state, {
+        id: tState.task.id,
+        role: "worker",
+        title: tState.task.title,
+        waveIndex: 20 + tState.waveIndex,
+        waveLabel: this.escCopy(`Wave ${tState.waveIndex + 1}`, `Đợt ${tState.waveIndex + 1}`, `第${tState.waveIndex + 1}陣`),
+        model: tState.task.model,
+        dependsOn: tState.task.dependsOn,
+        ownedPaths: tState.task.ownedPaths,
+        directiveSummary: (tState.task.brief.split(/\r?\n/).find((l) => l.trim()) || tState.task.title).slice(0, 180),
+        status: "pending",
+      });
+    }
+  }
+
   private async runSpecStage(state: RunState, workerModel: string, reviewerModel: string): Promise<boolean> {
-    const maxRounds = state.flowTier === "small" ? 1 : 2;
+    let maxRounds = state.flowTier === "small" ? 1 : 2;
+    let specWriterConvId: string | undefined;
+    let specReviewerConvId: string | undefined;
     const prevSpecEsc = [...(state.escalations || [])]
       .reverse()
       .find((e) => e.id.startsWith("esc-spec-conv-") && e.message?.trim());
@@ -1976,16 +2046,27 @@ export class DagScheduler {
       this.saveState(state);
 
       const attachmentsBlock = formatRunAttachmentsBlock(state.attachments);
-      const prompt = [
-        `Execute Step 0 (spec-and-verify) in read-only mode for run '${state.runId}'.`,
-        `Original request (verbatim): ${state.originalRequest}`,
-        attachmentsBlock ? `\n${attachmentsBlock}` : "",
-        feedback ? `\nFix these issues from previous round:\n${feedback}` : "",
-        `\nRules: Do NOT modify source files. Only inspect real files in workspace and output the exact Spec JSON.`,
-        `Auto-pick the best-fitting design/UI/tech option for this project and keep openQuestions EMPTY unless blocked by missing secrets/credentials or direct contradiction. Keep acceptance check commands short and Windows PowerShell 5.1-safe (use ';' instead of '&&' or '||').`,
-        this.activeRulesBlock(),
-        this.craftsmanshipRulesBlock(),
-      ].join("\n");
+      const isWarmSpecRetry = Boolean(specWriterConvId && round > 1);
+      const prompt = isWarmSpecRetry
+        ? [
+            `Refine your previous Step 0 Spec JSON (run '${state.runId}', version ${round}) to fix these issues:`,
+            feedback,
+            `\nKeep already verified findings and update only the delta. Output the full updated Spec JSON.`,
+          ].join("\n")
+        : [
+            `Execute Step 0 (spec-and-verify) in read-only mode for run '${state.runId}'.`,
+            `Original request (verbatim): ${state.originalRequest}`,
+            attachmentsBlock ? `\n${attachmentsBlock}` : "",
+            feedback ? `\nFix these issues from previous round:\n${feedback}` : "",
+            `\nRules: Do NOT modify source files. Only inspect real files in workspace and output the exact Spec JSON.`,
+            `Auto-pick the best-fitting design/UI/tech option for this project and keep openQuestions EMPTY unless blocked by missing secrets/credentials or direct contradiction. Keep acceptance check commands short and Windows PowerShell 5.1-safe (use ';' instead of '&&' or '||').`,
+            `SELF-ASSESS COMPLEXITY in 'complexity' based on the real files you inspected (NOT prompt length):`,
+            `- tier 'small' (score 1-3): focused bug fix or small UI tweak touching 1-3 files with clear low risk -> set skipSpecReview=true, skipFinalAcceptor=true, suggestedMaxReviewRounds=1, and include 1-2 ready-to-run tasks in 'suggestedTasks' (with valid non-empty ownedPaths, forbiddenPaths, requirementIds, dependsOn, brief) so the separate Planner CLI can be skipped.`,
+            `- tier 'medium' (score 4-6): moderate feature/multi-file change -> set skipSpecReview=false, suggestedMaxReviewRounds=2; you may still include 1-2 'suggestedTasks' with skipPlanner=true when decomposition is obvious.`,
+            `- tier 'large' (score 7-10): architectural refactor, many modules, shared core contracts, or high risk -> full pipeline (skipSpecReview=false, skipPlanner=false, skipFinalAcceptor=false, suggestedMaxReviewRounds=3).`,
+            this.activeRulesBlock(),
+            this.craftsmanshipRulesBlock(),
+          ].join("\n");
 
       const specTaskId = `spec-r${round}`;
       this.upsertAgent(state, {
@@ -2032,11 +2113,15 @@ export class DagScheduler {
         prompt,
         model: workerModel,
         configuredCliPath: this.options.configuredCliPath,
+        resumeConversationId: specWriterConvId,
         jsonSchema: SPEC_JSON_SCHEMA,
         maxWallTimeMs: 5 * 60 * 1000,
         onEvent: this.createWorkerEventHandler(state, specTaskId),
         onPid: (pid) => this.attachAgentPid(state, specTaskId, pid),
       });
+      if (res.conversationId && res.exitCode === 0 && !res.timedOut && !res.quotaExceeded) {
+        specWriterConvId = res.conversationId;
+      }
       this.addUsage(state, res.usage);
       if (this.manuallyStoppedTasks.delete(`${state.runId}::${specTaskId}`)) {
         this.finishAgent(state, specTaskId, "stopped", res.usage.totalTokens, this.escCopy("Stopped by user", "Đã dừng", "停止済"));
@@ -2107,7 +2192,45 @@ export class DagScheduler {
       }
       this.finishAgent(state, specTaskId, "completed", res.usage.totalTokens, this.escCopy("Analysis ready", "Đã phân tích xong", "調査完了"));
 
-      if (state.flowTier !== "small") {
+      // Resolve AI self-assessed complexity with deterministic safety guardrails (0 extra CLI spawns)
+      const effective = resolveEffectiveComplexity(spec, state.flowTier);
+      state.flowTier = effective.tier;
+      state.maxReviewRounds = effective.maxReviewRounds;
+      maxRounds = effective.maxSpecRounds;
+      if (round === 1) {
+        const skippedParts: string[] = [];
+        if (effective.skipSpecReview) skippedParts.push(this.escCopy("Spec Review", "Phản biện", "仕様レビュー"));
+        if (effective.skipPlanner) skippedParts.push(this.escCopy("Planner", "Planner", "Planner"));
+        if (effective.skipFinalAcceptor) skippedParts.push(this.escCopy("Final Acceptor", "Nghiệm thu cuối", "最終検収"));
+        const skipNote = skippedParts.length > 0
+          ? this.escCopy(
+              ` · fast-path skips: ${skippedParts.join(", ")}`,
+              ` · luồng nhanh bỏ qua: ${skippedParts.join(", ")}`,
+              ` · 高速化スキップ: ${skippedParts.join(", ")}`
+            )
+          : "";
+        const sourceTag = effective.aiAssessed
+          ? effective.overriddenByGuardrail
+            ? this.escCopy("AI + guardrail", "AI + rào an toàn", "AI + ガード")
+            : "AI"
+          : "auto";
+        const msg = this.escCopy(
+          `Complexity (${sourceTag}): ${effective.tier} (${effective.score}/10)${skipNote} · ${effective.reason}`,
+          `Độ phức tạp (${sourceTag}): ${effective.tier} (${effective.score}/10)${skipNote} · ${effective.reason}`,
+          `複雑度 (${sourceTag}): ${effective.tier} (${effective.score}/10)${skipNote} · ${effective.reason}`
+        );
+        this.recordMilestone(state, "stage", msg);
+        this.recordActivity(state, "coordinator", "info", msg, "done", true);
+        this.appendLedger(state.runId, `Complexity resolved: tier=${effective.tier}, score=${effective.score}, ai=${effective.aiAssessed}, skipSpecReview=${effective.skipSpecReview}, skipPlanner=${effective.skipPlanner}, skipFinalAcceptor=${effective.skipFinalAcceptor}, reason=${effective.reason}`);
+      }
+
+      const mustRunSkepticForPriorRound = round > 1 && Boolean(specReviewerConvId);
+      const shouldSkipSkeptic = effective.skipSpecReview && !mustRunSkepticForPriorRound;
+      if (shouldSkipSkeptic) {
+        if (state.agents) {
+          state.agents = state.agents.filter((a) => !(a.id === `spec-skeptic-r${round}` && a.status === "pending"));
+        }
+      } else {
         const skepticId = `spec-skeptic-r${round}`;
         this.upsertAgent(state, {
           id: skepticId,
@@ -2135,8 +2258,10 @@ export class DagScheduler {
         const specFilePath = path.join(this.getRunDir(state.runId), "spec.json");
         writeJsonAtomic(specFilePath, spec);
         const specRefText = JSON.stringify(spec, null, 2);
-        const skepticPromptBase =
-          specRefText.length > 18000
+        const isWarmSkepticRetry = Boolean(specReviewerConvId && round > 1);
+        const skepticPromptBase = isWarmSkepticRetry
+          ? `Round ${round} delta re-check of updated Spec JSON. Focus ONLY on whether prior blocker/major findings are resolved and check any newly modified lines.\n\nUPDATED SPEC:\n${specRefText}`
+          : specRefText.length > 18000
             ? `Act as independent Tech Reviewer. Read '${specFilePath}' and find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable ACs with concrete evidence.`
             : `Act as independent Tech Reviewer. Find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable ACs with concrete evidence.\n\nSPEC:\n${specRefText}`;
         const skepticPrompt = attachmentsBlock
@@ -2149,11 +2274,15 @@ export class DagScheduler {
           prompt: skepticPrompt,
           model: reviewerModel,
           configuredCliPath: this.options.configuredCliPath,
+          resumeConversationId: specReviewerConvId,
           jsonSchema: REVIEW_JSON_SCHEMA,
           maxWallTimeMs: 5 * 60 * 1000,
           onEvent: this.createWorkerEventHandler(state, skepticId),
           onPid: (pid) => this.attachAgentPid(state, skepticId, pid),
         });
+        if (skepticRes.conversationId && skepticRes.exitCode === 0 && !skepticRes.timedOut && !skepticRes.quotaExceeded) {
+          specReviewerConvId = skepticRes.conversationId;
+        }
         this.addUsage(state, skepticRes.usage);
         if (this.manuallyStoppedTasks.delete(`${state.runId}::${skepticId}`)) {
           this.finishAgent(state, skepticId, "stopped", skepticRes.usage.totalTokens, this.escCopy("Stopped by user", "Đã dừng", "停止済"));
@@ -2225,9 +2354,28 @@ export class DagScheduler {
       spec.specHash = computeSpecHash(spec);
       state.spec = spec;
       state.specHash = spec.specHash;
-      state.flowTier = classifyFlowTier(state.originalRequest, spec);
-      state.maxReviewRounds = state.flowTier === "large" ? 3 : 2;
+      state.flowTier = effective.tier;
+      state.maxReviewRounds = effective.maxReviewRounds;
       writeJsonAtomic(path.join(this.getRunDir(state.runId), "spec.json"), spec);
+
+      // Fast-path: if AI provided valid suggestedTasks and effective complexity allows skipping Planner,
+      // validate deterministically and schedule straight into state.tasks (saves 1 full CLI cold-start).
+      if (effective.skipPlanner && effective.suggestedTasks.length > 0 && state.tasks.length === 0) {
+        const candidateDag: TaskDag = { runId: state.runId, tasks: effective.suggestedTasks };
+        const scheduled = validateAndScheduleDag(spec, candidateDag);
+        if (scheduled.valid) {
+          this.registerScheduledDag(state, candidateDag, scheduled.waves);
+          this.recordMilestone(state, "done", this.escCopy(
+            `Skipped separate Planner: scheduled ${state.tasks.length} task(s) from Spec`,
+            `Bỏ qua bước Planner riêng: lên sẵn ${state.tasks.length} việc từ Spec`,
+            `Planner を省略: Spec から ${state.tasks.length} タスクを即時登録`
+          ));
+          this.appendLedger(state.runId, `Planner skipped via AI suggestedTasks (${state.tasks.length} tasks / ${scheduled.waves.length} wave(s)).`);
+        } else {
+          this.appendLedger(state.runId, `suggestedTasks failed DAG validation (${scheduled.issues.length} issue(s)); falling back to Planner.`);
+        }
+      }
+
       this.writeSharedBriefing(state);
       this.recordActivity(state, "coordinator", "info", `Spec locked (${spec.specHash.slice(0, 12)})`, "done", true);
       this.saveState(state);
@@ -2309,6 +2457,7 @@ export class DagScheduler {
   private async runPlanStage(state: RunState, plannerModel: string): Promise<boolean> {
     const maxAttempts = 3;
     let feedback = "";
+    let plannerConvId: string | undefined;
     const briefingPath = this.getBriefingPath(state.runId);
     this.writeSharedBriefing(state);
 
@@ -2359,11 +2508,15 @@ export class DagScheduler {
         prompt,
         model: plannerModel,
         configuredCliPath: this.options.configuredCliPath,
+        resumeConversationId: plannerConvId,
         jsonSchema: DAG_JSON_SCHEMA,
         maxWallTimeMs: 5 * 60 * 1000,
         onEvent: this.createWorkerEventHandler(state, "planner"),
         onPid: (pid) => this.attachAgentPid(state, "planner", pid),
       });
+      if (res.conversationId && res.exitCode === 0 && !res.timedOut && !res.quotaExceeded) {
+        plannerConvId = res.conversationId;
+      }
       this.addUsage(state, res.usage);
       if (this.manuallyStoppedTasks.delete(`${state.runId}::planner`)) {
         this.finishAgent(state, "planner", "stopped", res.usage.totalTokens, this.escCopy("Stopped by user", "Đã dừng", "停止済"));
@@ -2401,21 +2554,7 @@ export class DagScheduler {
         continue;
       }
 
-      writeJsonAtomic(path.join(this.getRunDir(state.runId), "plan.json"), dag);
-      state.tasks = [];
-      scheduled.waves.forEach((wave, waveIndex) => {
-        for (const task of wave) {
-          state.tasks.push({
-            task,
-            waveIndex,
-            status: "pending",
-            attempts: 0,
-            changedFiles: [],
-            tokensUsed: 0,
-          });
-        }
-      });
-      this.writeSharedBriefing(state);
+      this.registerScheduledDag(state, dag, scheduled.waves);
       this.finishAgent(
         state,
         "planner",
@@ -2427,20 +2566,6 @@ export class DagScheduler {
           `${state.tasks.length} タスク / ${scheduled.waves.length} 回`
         )
       );
-      for (const tState of state.tasks) {
-        this.upsertAgent(state, {
-          id: tState.task.id,
-          role: "worker",
-          title: tState.task.title,
-          waveIndex: 20 + tState.waveIndex,
-          waveLabel: this.escCopy(`Wave ${tState.waveIndex + 1}`, `Đợt ${tState.waveIndex + 1}`, `第${tState.waveIndex + 1}陣`),
-          model: tState.task.model,
-          dependsOn: tState.task.dependsOn,
-          ownedPaths: tState.task.ownedPaths,
-          directiveSummary: (tState.task.brief.split(/\r?\n/).find((l) => l.trim()) || tState.task.title).slice(0, 180),
-          status: "pending",
-        });
-      }
       this.recordMilestone(state, "done", this.escCopy(
         `Scheduled ${state.tasks.length} task(s) across ${scheduled.waves.length} wave(s)`,
         `Đã chia ${state.tasks.length} việc thành ${scheduled.waves.length} đợt`,
@@ -3206,14 +3331,18 @@ export class DagScheduler {
     const acceptorNote = latestAcceptorRevise
       ? `\nPrior Final Acceptor REVISE feedback (must address):\n${latestAcceptorRevise.message.slice(0, 1200)}`
       : "";
+    let reviewerConvId: string | undefined;
     for (let round = state.reviewRound + 1; round <= state.maxReviewRounds; round++) {
       if (this.isStopped(state.runId)) return false;
       state.reviewRound = round;
       this.saveState(state);
 
       const attachmentsBlock = formatRunAttachmentsBlock(state.attachments);
+      const isWarmReview = Boolean(reviewerConvId && round > 1);
       const prompt = [
-        `Execute converge-review round ${round}. Focus on touched files and machine evidence.`,
+        isWarmReview
+          ? `Execute converge-review round ${round} (delta re-check). Verify prior findings are resolved and check only newly modified lines.`
+          : `Execute converge-review round ${round}. Focus on touched files and machine evidence.`,
         `Touched files: ${state.touchedFiles.join(", ")}`,
         `Evidence summary: ${JSON.stringify(state.evidence.map((e) => ({ acId: e.acId, passed: e.passed, exitCode: e.exitCode })))}`,
         attachmentsBlock,
@@ -3248,11 +3377,15 @@ export class DagScheduler {
         prompt,
         model: reviewerModel,
         configuredCliPath: this.options.configuredCliPath,
+        resumeConversationId: reviewerConvId,
         jsonSchema: REVIEW_JSON_SCHEMA,
         maxWallTimeMs: 8 * 60 * 1000,
         onEvent: this.createWorkerEventHandler(state, revId),
         onPid: (pid) => this.attachAgentPid(state, revId, pid),
       });
+      if (rev.conversationId && rev.exitCode === 0 && !rev.timedOut && !rev.quotaExceeded) {
+        reviewerConvId = rev.conversationId;
+      }
       this.addUsage(state, rev.usage);
       if (this.manuallyStoppedTasks.delete(`${state.runId}::${revId}`)) {
         state.reviewRound = round - 1;
@@ -3572,8 +3705,15 @@ export class DagScheduler {
       return false;
     }
 
-    if (state.flowTier === "small" && state.touchedFiles.length > 0 && !state.evidence.some((e) => !e.passed)) {
-      this.appendLedger(state.runId, "Final acceptance fast-passed for small-tier task.");
+    const effectiveComplexity = state.spec
+      ? resolveEffectiveComplexity(state.spec, state.flowTier)
+      : null;
+    if (
+      (state.flowTier === "small" || effectiveComplexity?.skipFinalAcceptor) &&
+      state.touchedFiles.length > 0 &&
+      !state.evidence.some((e) => !e.passed)
+    ) {
+      this.appendLedger(state.runId, "Final acceptance fast-passed for small-tier / AI-assessed task.");
       return true;
     }
     const failedMachine = state.evidence.filter((e) => !e.passed);

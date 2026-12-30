@@ -131,5 +131,6 @@ describe("QuotaTracker", () => {
     assert.equal(st.agyQuota.geminiFiveHourPct, 90);
     assert.equal(st.agyQuota.geminiWeeklyPct, 99);
     assert.match(st.dailyLimitLabel, /90%/);
+    assert.doesNotMatch(st.dailyLimitLabel, /[\u3040-\u30ff\u4e00-\u9faf]/);
   });
 });

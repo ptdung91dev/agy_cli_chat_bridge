@@ -255,7 +255,11 @@ export class GeminiChatViewProvider
       ) {
         if (this.isSendingPrompt) {
           this.notifyError(
-            "ワークスペースが変更されました。現在の応答完了後に「↻ Gemini CLI を再起動」してください。"
+            this.locText(
+              "Workspace changed. Please restart Antigravity CLI after the current turn finishes.",
+              "Workspace đã thay đổi. Vui lòng khởi động lại Antigravity CLI sau khi lượt hiện tại kết thúc.",
+              "ワークスペースが変更されました。現在の応答完了後に「↻ Antigravity CLI を再起動」してください。"
+            )
           );
         } else {
           void this.restartCli();
@@ -305,7 +309,13 @@ export class GeminiChatViewProvider
       await this.silentAboutPromise;
     }
     if (this.isSendingPrompt) {
-      this.notifyError("応答処理中は新しいセッションを作成できません。");
+      this.notifyError(
+        this.locText(
+          "Cannot create a new session while a response is in progress.",
+          "Không thể tạo phiên mới khi đang xử lý phản hồi.",
+          "応答処理中は新しいセッションを作成できません。"
+        )
+      );
       return;
     }
     await this.ensureConnected();
@@ -388,7 +398,13 @@ export class GeminiChatViewProvider
   async attachActiveFileToComposer(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.uri.scheme !== "file") {
-      void vscode.window.showInformationMessage("添付できるアクティブなファイルがありません。");
+      void vscode.window.showInformationMessage(
+        this.locText(
+          "No active file available to attach.",
+          "Không có tệp đang mở nào để đính kèm.",
+          "添付できるアクティブなファイルがありません。"
+        )
+      );
       return;
     }
     const absPath = editor.document.uri.fsPath;
@@ -408,7 +424,13 @@ export class GeminiChatViewProvider
   async attachSelectionToComposer(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.selection.isEmpty) {
-      void vscode.window.showInformationMessage("添付するコード範囲を選択してください。");
+      void vscode.window.showInformationMessage(
+        this.locText(
+          "Please select a code range to attach.",
+          "Vui lòng bôi đen vùng code cần đính kèm.",
+          "添付するコード範囲を選択してください。"
+        )
+      );
       return;
     }
     const doc = editor.document;
@@ -490,7 +512,13 @@ export class GeminiChatViewProvider
           break;
         }
         case "forceStopAll": {
-          await this.forceStopAll("全プロセスを強制終了し、CLI を再起動しました。");
+          await this.forceStopAll(
+            this.locText(
+              "Force-stopped all processes and restarted the CLI.",
+              "Đã buộc dừng toàn bộ tiến trình và khởi động lại CLI.",
+              "全プロセスを強制終了し、CLI を再起動しました。"
+            )
+          );
           break;
         }
         case "setProcessPanelExpanded": {
@@ -529,7 +557,13 @@ export class GeminiChatViewProvider
           try {
             await this.createNewSession();
           } catch (err) {
-            this.notifyError(`新しいセッションを作成できません: ${formatError(err)}`);
+            this.notifyError(
+              this.locText(
+                `Failed to create a new session: ${formatError(err)}`,
+                `Không thể tạo phiên mới: ${formatError(err)}`,
+                `新しいセッションを作成できません: ${formatError(err)}`
+              )
+            );
           }
           break;
         }
@@ -769,7 +803,13 @@ export class GeminiChatViewProvider
         case "orchestratorOpenArtifact": {
           const targetPath = this.orchestrator.resolveArtifactPath(msg.runId, msg.file);
           if (!targetPath) {
-            this.notifyError(`Invalid artifact path: ${msg.file}`);
+            this.notifyError(
+              this.locText(
+                `Invalid artifact path: ${msg.file}`,
+                `Đường dẫn tệp kết quả không hợp lệ: ${msg.file}`,
+                `無効な成果物パスです: ${msg.file}`
+              )
+            );
             break;
           }
           await this.openWorkspaceFile(targetPath);
@@ -875,7 +915,13 @@ export class GeminiChatViewProvider
         }
       }
     } catch (err) {
-      this.notifyError(`メッセージ処理エラー (${msg.type}): ${formatError(err)}`);
+      this.notifyError(
+        this.locText(
+          `Message handling error (${msg.type}): ${formatError(err)}`,
+          `Lỗi xử lý tin nhắn (${msg.type}): ${formatError(err)}`,
+          `メッセージ処理エラー (${msg.type}): ${formatError(err)}`
+        )
+      );
     }
   }
 
@@ -972,7 +1018,14 @@ export class GeminiChatViewProvider
             this.restoreYoloAfterPermission = true;
             this.yoloRestoreAttempts = 0;
           }
-          this.updatePhase("waiting", `承認待ち: ${event.toolCall.title}`);
+          this.updatePhase(
+            "waiting",
+            this.locText(
+              `Waiting for approval: ${event.toolCall.title}`,
+              `Chờ xác nhận: ${event.toolCall.title}`,
+              `承認待ち: ${event.toolCall.title}`
+            )
+          );
           this.postMessage({
             type: "permissionRequest",
             request: {
@@ -1015,8 +1068,16 @@ export class GeminiChatViewProvider
             this.syncProcessPolling();
             const exitMessage =
               code === 0
-                ? "Gemini CLI は終了しました。"
-                : `Gemini CLI が予期せず終了しました (code=${code ?? "null"})。`;
+                ? this.locText(
+                    "Antigravity CLI exited.",
+                    "Antigravity CLI đã thoát.",
+                    "Antigravity CLI は終了しました。"
+                  )
+                : this.locText(
+                    `Antigravity CLI exited unexpectedly (code=${code ?? "null"}).`,
+                    `Antigravity CLI thoát bất thường (code=${code ?? "null"}).`,
+                    `Antigravity CLI が予期せず終了しました (code=${code ?? "null"})。`
+                  );
             this.setStatus("stopped", exitMessage);
             this.updatePhase("stopped", exitMessage);
           }
@@ -1116,7 +1177,13 @@ export class GeminiChatViewProvider
         return;
       }
       if (!this.client?.isRunning || !this.currentSessionId) {
-        this.notifyError("Gemini CLI が準備できていません。CLI を再起動してください。");
+        this.notifyError(
+          this.locText(
+            "Antigravity CLI is not ready. Please restart the CLI.",
+            "Antigravity CLI chưa sẵn sàng. Vui lòng khởi động lại CLI.",
+            "Antigravity CLI が準備できていません。CLI を再起動してください。"
+          )
+        );
         return;
       }
 
@@ -1209,7 +1276,8 @@ export class GeminiChatViewProvider
       if (!isSlashCommand) {
         this.recordPromptInSessionHistory(
           activeSessionId,
-          trimmed || "[画像 / 添付ファイル]"
+          trimmed ||
+            this.locText("[Image / Attachment]", "[Ảnh / Tệp đính kèm]", "[画像 / 添付ファイル]")
         );
       }
 
@@ -1352,12 +1420,24 @@ export class GeminiChatViewProvider
     const result = updateQueuedPromptText(this.promptQueue, id, nextText);
     if (result.status === "not_found") {
       this.postQueueUpdated();
-      this.notifyError("このメッセージはすでに送信開始されたため編集できません。");
+      this.notifyError(
+        this.locText(
+          "This message has already started sending and cannot be edited.",
+          "Tin nhắn này đã bắt đầu gửi nên không thể chỉnh sửa.",
+          "このメッセージはすでに送信開始されたため編集できません。"
+        )
+      );
       return;
     }
     if (result.status === "empty") {
       this.postQueueUpdated();
-      this.notifyError("メッセージが空のため保存できません（削除する場合はゴミ箱アイコンを押してください）。");
+      this.notifyError(
+        this.locText(
+          "Cannot save an empty message (click the trash icon to remove it).",
+          "Tin nhắn trống nên không thể lưu (dùng biểu tượng thùng rác nếu muốn xóa).",
+          "メッセージが空のため保存できません（削除する場合はゴミ箱アイコンを押してください）。"
+        )
+      );
       return;
     }
     this.promptQueue = result.queue;
@@ -1449,14 +1529,26 @@ export class GeminiChatViewProvider
 
   private async handleLoadSession(sessionId: string): Promise<void> {
     if (typeof sessionId !== "string" || !sessionId.trim()) {
-      this.notifyError("有効なセッション ID が見つかりませんでした。");
+      this.notifyError(
+        this.locText(
+          "No valid session ID found.",
+          "Không tìm thấy ID phiên hợp lệ.",
+          "有効なセッション ID が見つかりませんでした。"
+        )
+      );
       return;
     }
     if (this.silentAboutPromise) {
       await this.silentAboutPromise;
     }
     if (this.isSendingPrompt) {
-      this.notifyError("応答処理中はセッションを切り替えられません。");
+      this.notifyError(
+        this.locText(
+          "Cannot switch sessions while a response is in progress.",
+          "Không thể chuyển phiên khi đang xử lý phản hồi.",
+          "応答処理中はセッションを切り替えられません。"
+        )
+      );
       return;
     }
     await this.ensureConnected();
@@ -1500,10 +1592,20 @@ export class GeminiChatViewProvider
           this.postMessage({ type: "sessionsUpdated", sessions: removed.sessions });
         }
         this.notifyError(
-          `セッション '${existingTitle || sessionId}' の履歴ファイルが見つからないため一覧から削除しました。`
+          this.locText(
+            `History file for session '${existingTitle || sessionId}' was not found and has been removed from the list.`,
+            `Không tìm thấy lịch sử của phiên '${existingTitle || sessionId}' nên đã xóa khỏi danh sách.`,
+            `セッション '${existingTitle || sessionId}' の履歴ファイルが見つからないため一覧から削除しました。`
+          )
         );
       } else {
-        this.notifyError(`セッション ${sessionId} を読み込めませんでした: ${errMsg}`);
+        this.notifyError(
+          this.locText(
+            `Failed to load session ${sessionId}: ${errMsg}`,
+            `Không thể tải phiên ${sessionId}: ${errMsg}`,
+            `セッション ${sessionId} を読み込めませんでした: ${errMsg}`
+          )
+        );
       }
     } finally {
       this.loadingSessionId = null;
@@ -1521,34 +1623,71 @@ export class GeminiChatViewProvider
     const list = this.getSavedSessions();
     const target = list.find((s) => s.sessionId === sessionId);
     if (!target) {
-      this.notifyError("名前を変更する対象のセッションが見つかりません。");
+      this.notifyError(
+        this.locText(
+          "Session to rename was not found.",
+          "Không tìm thấy phiên cần đổi tên.",
+          "名前を変更する対象のセッションが見つかりません。"
+        )
+      );
       return;
     }
 
     let nextTitle = typeof providedTitle === "string" ? providedTitle.trim() : "";
     if (providedTitle === undefined) {
       const input = await vscode.window.showInputBox({
-        title: "チャット名の変更",
-        prompt: "新しいチャット名を入力してください",
+        title: this.locText("Rename chat", "Đổi tên cuộc trò chuyện", "チャット名の変更"),
+        prompt: this.locText(
+          "Enter a new chat name",
+          "Nhập tên mới cho cuộc trò chuyện",
+          "新しいチャット名を入力してください"
+        ),
         value: target.title || "",
         valueSelection: [0, (target.title || "").length],
         validateInput: (val) => {
-          const t = val.trim();
-          if (t.length === 0) return "チャット名を入力してください。";
-          if (t === DEFAULT_NEW_CHAT_TITLE) return "既定名以外の名前を入力してください。";
+          const trimmed = val.trim();
+          if (trimmed.length === 0) {
+            return this.locText(
+              "Please enter a chat name.",
+              "Vui lòng nhập tên cuộc trò chuyện.",
+              "チャット名を入力してください。"
+            );
+          }
+          if (
+            trimmed === DEFAULT_NEW_CHAT_TITLE ||
+            trimmed === t(this.getUiLocale(), "defaultNewChatTitle")
+          ) {
+            return this.locText(
+              "Please enter a name other than the default.",
+              "Vui lòng nhập tên khác tên mặc định.",
+              "既定名以外の名前を入力してください。"
+            );
+          }
           return null;
         },
       });
       if (input === undefined) return;
       nextTitle = input.trim();
     }
-    if (!nextTitle || nextTitle === DEFAULT_NEW_CHAT_TITLE) return;
+    if (
+      !nextTitle ||
+      nextTitle === DEFAULT_NEW_CHAT_TITLE ||
+      nextTitle === t(this.getUiLocale(), "defaultNewChatTitle")
+    ) {
+      return;
+    }
 
     // 入力待機中に他処理で履歴が更新された場合も取りこぼさないよう再取得してから反映する
     const latestList = this.getSavedSessions();
     const latestTarget = latestList.find((s) => s.sessionId === sessionId);
     if (!latestTarget) {
-      this.notifyError("名前を変更する対象のセッションが見つかりません。");
+      this.notifyError(
+        this.locText(
+          "Session to rename was not found.",
+          "Không tìm thấy phiên cần đổi tên.",
+          "名前を変更する対象のセッションが見つかりません。"
+        )
+      );
       return;
     }
     latestTarget.title = nextTitle;
@@ -1577,7 +1716,13 @@ export class GeminiChatViewProvider
       this.persistCurrentSessionMeta();
       void this.fetchAboutSilently();
     } catch (err) {
-      this.notifyError(`モデル '${modelId}' へ切り替えできません: ${formatError(err)}`);
+      this.notifyError(
+        this.locText(
+          `Failed to switch to model '${modelId}': ${formatError(err)}`,
+          `Không thể chuyển sang model '${modelId}': ${formatError(err)}`,
+          `モデル '${modelId}' へ切り替えできません: ${formatError(err)}`
+        )
+      );
       this.postMessage({ type: "modelUpdated", modelId: this.currentModelId });
     }
   }
@@ -1636,7 +1781,13 @@ export class GeminiChatViewProvider
       this.orchestrator.syncPolicyToWorkspace();
       this.postMessage({ type: "modeUpdated", modeId });
     } catch (err) {
-      this.notifyError(`承認モード '${modeId}' へ切り替えできません: ${formatError(err)}`);
+      this.notifyError(
+        this.locText(
+          `Failed to switch to approval mode '${modeId}': ${formatError(err)}`,
+          `Không thể chuyển sang chế độ duyệt '${modeId}': ${formatError(err)}`,
+          `承認モード '${modeId}' へ切り替えできません: ${formatError(err)}`
+        )
+      );
       this.postMessage({ type: "modeUpdated", modeId: this.currentModeId });
     } finally {
       this.isUserSettingMode = false;
@@ -1785,7 +1936,8 @@ export class GeminiChatViewProvider
           locations?: Array<{ path: string; line?: number }>;
         };
         const status = u.status || "pending";
-        const title = u.title || "ツール実行";
+        const title =
+          u.title || this.locText("Tool execution", "Thực thi công cụ", "ツール実行");
         if (status === "pending" || status === "in_progress") {
           this.activeTools.set(u.toolCallId, {
             toolCallId: u.toolCallId,
@@ -1906,10 +2058,10 @@ export class GeminiChatViewProvider
   }) {
     return {
       toolCallId: u.toolCallId,
-      title: u.title || "ツール実行",
+      title: u.title || this.locText("Tool execution", "Thực thi công cụ", "ツール実行"),
       kind: u.kind,
       status: u.status || "pending",
-      contentText: extractDisplayToolContent(u.content),
+      contentText: extractDisplayToolContent(u.content, this.getUiLocale()),
       locations: u.locations,
     };
   }
@@ -2125,6 +2277,11 @@ export class GeminiChatViewProvider
 
   private getUiLocale(): UiLocale {
     return resolveUiLocale(this.getReplyLanguageSettings().mode);
+  }
+
+  private locText(en: string, vi: string, ja: string): string {
+    const loc = this.getUiLocale();
+    return loc === "vi" ? vi : loc === "ja" ? ja : en;
   }
 
   private getPermissionPolicy(): PermissionPolicy {
@@ -2441,7 +2598,13 @@ export class GeminiChatViewProvider
         skillsState: this.buildSkillsStateSnapshot(),
       });
     } catch (err) {
-      this.notifyError(`スキルを削除できませんでした: ${formatError(err)}`);
+      this.notifyError(
+        this.locText(
+          `Failed to delete skill: ${formatError(err)}`,
+          `Không thể xóa kỹ năng: ${formatError(err)}`,
+          `スキルを削除できませんでした: ${formatError(err)}`
+        )
+      );
     }
   }
 
@@ -2463,7 +2626,13 @@ export class GeminiChatViewProvider
         type: "skillsUpdated",
         skillsState: this.buildSkillsStateSnapshot(formatError(err)),
       });
-      this.notifyError(`スキル設定を更新できませんでした: ${formatError(err)}`);
+      this.notifyError(
+        this.locText(
+          `Failed to update skill settings: ${formatError(err)}`,
+          `Không thể cập nhật cài đặt kỹ năng: ${formatError(err)}`,
+          `スキル設定を更新できませんでした: ${formatError(err)}`
+        )
+      );
     }
   }
 
@@ -2477,7 +2646,13 @@ export class GeminiChatViewProvider
       const skill = readWorkspaceSkillDetail(root, source, dirName);
       await this.openWorkspaceFile(skill.filePath);
     } catch (err) {
-      this.notifyError(`スキルファイルを開けませんでした: ${formatError(err)}`);
+      this.notifyError(
+        this.locText(
+          `Failed to open skill file: ${formatError(err)}`,
+          `Không thể mở tệp kỹ năng: ${formatError(err)}`,
+          `スキルファイルを開けませんでした: ${formatError(err)}`
+        )
+      );
     }
   }
 
@@ -2730,7 +2905,11 @@ export class GeminiChatViewProvider
         type: "childProcessKillDone",
         pid: targetPid,
         killed: false,
-        message: "Gemini CLI が起動していないため終了できません。",
+        message: this.locText(
+          "Cannot terminate process because Antigravity CLI is not running.",
+          "Không thể kết thúc tiến trình vì Antigravity CLI chưa chạy.",
+          "Antigravity CLI が起動していないため終了できません。"
+        ),
       });
       return;
     }
@@ -2742,7 +2921,11 @@ export class GeminiChatViewProvider
     try {
       const currentNodes = await listDescendantProcesses(acpPid);
       if (this.client?.pid !== acpPid || this.disposed) {
-        message = "CLI プロセスが切り替わったため操作を中断しました。";
+        message = this.locText(
+          "Operation cancelled because the CLI process changed.",
+          "Đã hủy thao tác vì tiến trình CLI đã thay đổi.",
+          "CLI プロセスが切り替わったため操作を中断しました。"
+        );
         return;
       }
 
@@ -2754,9 +2937,31 @@ export class GeminiChatViewProvider
       );
 
       if (!check.allowed) {
-        message = check.reason;
+        message =
+          check.reasonCode === "invalid_pid"
+            ? this.locText("Invalid process ID.", "ID tiến trình không hợp lệ.", "無効なプロセス ID です。")
+            : check.reasonCode === "parent_protected"
+            ? this.locText(
+                "The parent ACP process cannot be killed individually (use Stop or Force Stop).",
+                "Không thể tắt lẻ tiến trình ACP cha (hãy dùng Dừng hoặc Buộc dừng).",
+                "親 ACP プロセス自体は個別終了できません（停止または強制停止を使用してください）。"
+              )
+            : check.reasonCode === "mcp_protected"
+            ? (() => {
+                const mcpName = currentNodes.find((n) => n.pid === targetPid)?.name ?? "MCP";
+                return this.locText(
+                  `PID ${targetPid} (${mcpName}) is a shared MCP server and cannot be killed individually.`,
+                  `PID ${targetPid} (${mcpName}) là MCP server dùng chung nên không thể tắt lẻ.`,
+                  `PID ${targetPid} (${mcpName}) はセッション共用の MCP サーバーのため、個別終了は無効です。`
+                );
+              })()
+            : this.locText(
+                `Process PID ${targetPid} has already exited or is no longer a child process.`,
+                `Tiến trình PID ${targetPid} đã thoát hoặc không còn là tiến trình con.`,
+                `プロセス PID ${targetPid} はすでに終了しているか、現在の配下に見つかりません。`
+              );
         if (check.reasonCode !== "not_found") {
-          this.notifyError(check.reason);
+          this.notifyError(message);
         }
         await this.refreshDescendantProcesses(true, true);
         return;
@@ -2770,7 +2975,11 @@ export class GeminiChatViewProvider
       await new Promise((r) => setTimeout(r, 150));
       await this.refreshDescendantProcesses(true, true);
     } catch (err) {
-      message = `PID ${targetPid} の終了に失敗しました: ${formatError(err)}`;
+      message = this.locText(
+        `Failed to terminate PID ${targetPid}: ${formatError(err)}`,
+        `Không thể kết thúc PID ${targetPid}: ${formatError(err)}`,
+        `PID ${targetPid} の終了に失敗しました: ${formatError(err)}`
+      );
       this.notifyError(message);
     } finally {
       this.killingChildPids.delete(targetPid);
@@ -2793,7 +3002,13 @@ export class GeminiChatViewProvider
     }
     if (this.isCancelling) {
       // 停止待機中に再度 Stop が押された場合は全プロセスを即時強制終了する
-      await this.forceStopAll("強制停止を実行し、関連するサブプロセスをすべて終了しました。");
+      await this.forceStopAll(
+        this.locText(
+          "Force-stopped and terminated all related subprocesses.",
+          "Đã buộc dừng và kết thúc toàn bộ tiến trình con liên quan.",
+          "強制停止を実行し、関連するサブプロセスをすべて終了しました。"
+        )
+      );
       return;
     }
 
@@ -2810,7 +3025,11 @@ export class GeminiChatViewProvider
           "[ACP] 停止応答がタイムアウト (3.5秒) したため、全プロセスツリーを強制終了します。"
         );
         void this.forceStopAll(
-          "停止応答がタイムアウトしたため、すべてのサブプロセスを強制終了し CLI を再起動しました。"
+          this.locText(
+            "Stop request timed out; force-stopped all subprocesses and restarted the CLI.",
+            "Yêu cầu dừng quá thời gian; đã buộc dừng toàn bộ tiến trình con và khởi động lại CLI.",
+            "停止応答がタイムアウトしたため、すべてのサブプロセスを強制終了し CLI を再起動しました。"
+          )
         );
       }
     }, 3500);
@@ -3039,7 +3258,13 @@ export class GeminiChatViewProvider
         editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
       }
     } catch (err) {
-      void vscode.window.showWarningMessage(`ファイル '${filePath}' を開けませんでした: ${formatError(err)}`);
+      void vscode.window.showWarningMessage(
+        this.locText(
+          `Failed to open file '${filePath}': ${formatError(err)}`,
+          `Không thể mở tệp '${filePath}': ${formatError(err)}`,
+          `ファイル '${filePath}' を開けませんでした: ${formatError(err)}`
+        )
+      );
     }
   }
 
@@ -3126,7 +3351,7 @@ export class GeminiChatViewProvider
       <div class="drop-overlay-title" data-i18n="dropTitle">${t(locale, "dropTitle")}</div>
       <div class="drop-overlay-sub" data-i18n="dropSub">${t(locale, "dropSub")}</div>
     </div>
-    <nav class="main-tabs" role="tablist" aria-label="Workspace mode">
+    <nav class="main-tabs" role="tablist" data-i18n-aria="workspaceModeAria" aria-label="${t(locale, "workspaceModeAria")}">
       <button type="button" class="main-tab is-active" id="tabChat" role="tab" aria-selected="true" data-main-tab="chat">
         <span class="tab-dot" aria-hidden="true"></span>
         <span data-i18n="tabChat">${t(locale, "tabChat")}</span>
@@ -3267,7 +3492,7 @@ export class GeminiChatViewProvider
           </label>
           <div class="perm-toggle-row">
             <span data-i18n="permDbLabel">${t(locale, "permDbLabel")}</span>
-            <div class="composer-mode-toggle" role="radiogroup" aria-label="Database access">
+            <div class="composer-mode-toggle" role="radiogroup" data-i18n-aria="permDbLabel" aria-label="${t(locale, "permDbLabel")}">
               <button type="button" class="composer-mode-btn is-active" id="btnDbReadonly" data-db-mode="readonly" data-i18n="permDbReadonly">${t(locale, "permDbReadonly")}</button>
               <button type="button" class="composer-mode-btn" id="btnDbReadwrite" data-db-mode="readwrite" data-i18n="permDbReadwrite">${t(locale, "permDbReadwrite")}</button>
             </div>
@@ -3377,7 +3602,7 @@ export class GeminiChatViewProvider
           <button type="button" class="mini-btn fullview-back-btn" id="btnCloseManual" data-i18n="backToChat" data-i18n-title="backToChatTitle" title="${t(locale, "backToChatTitle")}">${t(locale, "backToChat")}</button>
           <span class="fullview-title" data-i18n="manualTitle">${t(locale, "manualTitle")}</span>
         </div>
-        <span class="fullview-version-badge" title="Extension version">v${extensionVersion}</span>
+        <span class="fullview-version-badge" data-i18n-title="extVersionTitle" title="${t(locale, "extVersionTitle")}">v${extensionVersion}</span>
       </div>
 
       <div class="settings-tabs manual-tabs" role="tablist">
@@ -3538,7 +3763,7 @@ export class GeminiChatViewProvider
         </div>
         <div class="process-bar-right">
           <button type="button" class="icon-btn quota-btn" id="btnQuota" data-i18n-aria="quotaTitle" aria-label="${t(locale, "quotaTitle")}">
-            <span class="quota-group" aria-label="Gemini quota">
+            <span class="quota-group" data-i18n-aria="quotaGemAria" aria-label="${t(locale, "quotaGemAria")}">
               <span class="quota-group-tag is-gem">G</span>
               <span class="quota-ring-wrap" id="quotaGem5hWrap" data-tooltip="Gemini 5h: ...">
                 <svg class="quota-ring" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -3546,14 +3771,14 @@ export class GeminiChatViewProvider
                   <circle class="quota-pie-progress is-gem-5h is-muted" id="quotaGem5hFill" cx="12" cy="12" r="4.75" stroke-dasharray="29.85" stroke-dashoffset="29.85"></circle>
                 </svg>
               </span>
-              <span class="quota-ring-wrap" id="quotaGem1wWrap" data-tooltip="Gemini 1w: ...">
+              <span class="quota-ring-wrap" id="quotaGem1wWrap" data-tooltip="Gemini ${t(locale, "quotaWeeklyShort")}: ...">
                 <svg class="quota-ring" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
                   <circle class="quota-ring-track" cx="12" cy="12" r="8.5"></circle>
                   <circle class="quota-ring-progress is-gem-1w is-muted" id="quotaGem1wRing" cx="12" cy="12" r="8.5" stroke-dasharray="53.41" stroke-dashoffset="53.41"></circle>
                 </svg>
               </span>
             </span>
-            <span class="quota-group" aria-label="Claude quota">
+            <span class="quota-group" data-i18n-aria="quotaClaAria" aria-label="${t(locale, "quotaClaAria")}">
               <span class="quota-group-tag is-cla">C</span>
               <span class="quota-ring-wrap" id="quotaCla5hWrap" data-tooltip="Claude 5h: ...">
                 <svg class="quota-ring" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -3561,7 +3786,7 @@ export class GeminiChatViewProvider
                   <circle class="quota-pie-progress is-cla-5h is-muted" id="quotaCla5hFill" cx="12" cy="12" r="4.75" stroke-dasharray="29.85" stroke-dashoffset="29.85"></circle>
                 </svg>
               </span>
-              <span class="quota-ring-wrap" id="quotaCla1wWrap" data-tooltip="Claude 1w: ...">
+              <span class="quota-ring-wrap" id="quotaCla1wWrap" data-tooltip="Claude ${t(locale, "quotaWeeklyShort")}: ...">
                 <svg class="quota-ring" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
                   <circle class="quota-ring-track" cx="12" cy="12" r="8.5"></circle>
                   <circle class="quota-ring-progress is-cla-1w is-muted" id="quotaCla1wRing" cx="12" cy="12" r="8.5" stroke-dasharray="53.41" stroke-dashoffset="53.41"></circle>
@@ -3601,10 +3826,11 @@ export class GeminiChatViewProvider
   }
 }
 
-function extractDisplayToolContent(content: unknown): string | undefined {
+function extractDisplayToolContent(content: unknown, locale: UiLocale = "en"): string | undefined {
   if (!Array.isArray(content)) return undefined;
   const MAX_TOOL_TEXT = 8000;
   const parts: string[] = [];
+  const diffLabel = locale === "vi" ? "Khác biệt" : locale === "ja" ? "差分" : "Diff";
   for (const item of content) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
@@ -3616,13 +3842,13 @@ function extractDisplayToolContent(content: unknown): string | undefined {
     } else if (obj.type === "diff") {
       const p = typeof obj.path === "string" ? obj.path : "";
       const newText = typeof obj.newText === "string" ? obj.newText : "";
-      parts.push(`差分 (${p}):\n${newText.slice(0, 1200)}`);
+      parts.push(`${diffLabel} (${p}):\n${newText.slice(0, 1200)}`);
     }
   }
   if (parts.length === 0) return undefined;
   const joined = parts.join("\n\n");
   if (joined.length > MAX_TOOL_TEXT) {
-    return `${joined.slice(0, MAX_TOOL_TEXT)}\n...（出力が長いため省略されました）`;
+    return `${joined.slice(0, MAX_TOOL_TEXT)}\n${t(locale, "diffTruncated")}`;
   }
   return joined;
 }

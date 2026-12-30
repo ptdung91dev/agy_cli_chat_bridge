@@ -53,6 +53,17 @@ export interface SpecAssumption {
   confirmedByUser: boolean;
 }
 
+export interface ComplexityAssessment {
+  tier: RunFlowTier;
+  score: number;
+  reason: string;
+  skipSpecReview?: boolean;
+  skipPlanner?: boolean;
+  skipFinalAcceptor?: boolean;
+  suggestedMaxReviewRounds?: number;
+  suggestedTasks?: DagTask[];
+}
+
 export interface RunSpec {
   runId: string;
   version: number;
@@ -65,6 +76,7 @@ export interface RunSpec {
   constraints: string[];
   sharedFiles: string[];
   openQuestions: string[];
+  complexity?: ComplexityAssessment;
   specHash?: string;
 }
 

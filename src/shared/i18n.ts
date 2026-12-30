@@ -20,7 +20,7 @@ const EN = {
   btnRestartTitle: "Restart / reload menu",
   restartCliItem: "↻ Restart Antigravity CLI",
   restartExtItem: "⚙ Restart extension",
-  reloadWindowItem: "⟳ Reload Antigravity / VS Code",
+  reloadWindowItem: "⟳ Antigravity / VS Code を再読み込み",
   reloadWindowTitle: "Developer: Reload Window",
 
   // Drop overlay
@@ -64,6 +64,15 @@ const EN = {
   quotaTierCap: "Tier cap:",
   quotaPlanLimit: "Plan limit:",
   quotaDailyTokens: "Today's tokens:",
+  quotaAgyCardTitle: "Antigravity (agy) Quota",
+  quotaWeeklyLabel: "Weekly",
+  quotaWeeklyShort: "1w",
+  quotaPendingRefresh: "Pending refresh",
+  quotaTierLabel: "Tier",
+  quotaGemAria: "Gemini quota",
+  quotaClaAria: "Claude quota",
+  workspaceModeAria: "Workspace mode",
+  extVersionTitle: "Extension version",
   quotaByModelTitle: "Token share by model (current session)",
   quotaDetailsTitle: "Session details & account",
   quotaInputOutput: "Input / Output",
@@ -439,7 +448,7 @@ const EN = {
   bootPendingSendLabel: "Queued to send as soon as CLI is ready",
   bootCancelPendingBtn: "Cancel",
   teamLeadModelTag: "Lead",
-  teamWorkerModelTag: "Sub",
+  teamWorkerModelTag: "Worker",
   teamLeadModelHeader: "Lead CLI Model (Plan / Review / Accept)",
   teamWorkerModelHeader: "Worker CLI Model (BA / Dev / Fix)",
   teamLeadModelTitle: "Lead CLI model",
@@ -547,8 +556,17 @@ const VI: Record<UiMessageKey, string> = {
   quotaRequestsUnit: " lần",
   quotaRemainingEst: "Còn lại ước tính:",
   quotaTierCap: "Giới hạn gói:",
-  quotaPlanLimit: "Giới hạn plan:",
+  quotaPlanLimit: "Hạn mức gói:",
   quotaDailyTokens: "Token hôm nay:",
+  quotaAgyCardTitle: "Hạn mức Antigravity (agy)",
+  quotaWeeklyLabel: "Tuần",
+  quotaWeeklyShort: "1 tuần",
+  quotaPendingRefresh: "Đang chờ làm mới",
+  quotaTierLabel: "Gói",
+  quotaGemAria: "Hạn mức Gemini",
+  quotaClaAria: "Hạn mức Claude",
+  workspaceModeAria: "Chế độ làm việc",
+  extVersionTitle: "Phiên bản tiện ích",
   quotaByModelTitle: "Tỷ lệ token theo model (phiên hiện tại)",
   quotaDetailsTitle: "Chi tiết phiên & tài khoản",
   quotaInputOutput: "Đầu vào / Đầu ra",
@@ -623,7 +641,7 @@ const VI: Record<UiMessageKey, string> = {
   harnessLegendResult: "↑ Trả kết quả",
   harnessLegendError: "✕ Lỗi / Gián đoạn",
   harnessLegendPending: "○ Chờ phụ thuộc",
-  harnessInspDirective: "← Chỉ thị từ CLI Tổng",
+  harnessInspDirective: "← Chỉ thị từ Tech Lead",
   harnessInspResult: "→ Kết quả gửi về",
   harnessOpenConsoleBtn: "Xem trong Console",
   harnessAllFilter: "Tất cả",
@@ -678,8 +696,8 @@ const VI: Record<UiMessageKey, string> = {
   permOutsideLabel: "Thao tác file ngoài workspace",
   permDoFirstLabel: "Chủ động làm trước, ít hỏi",
   permDbLabel: "Quyền Database (SQL & ORM)",
-  permDbReadonly: "Read-only",
-  permDbReadwrite: "Allow Edit",
+  permDbReadonly: "Chỉ đọc",
+  permDbReadwrite: "Cho phép sửa",
   permDbHint: "Áp dụng cho raw SQL và ORM (Prisma, Drizzle...). Các lệnh như prisma generate vẫn tính là read-only.",
   permDetailsBtn: "Chi tiết",
   permAllowOnceBtn: "Cho phép & tiếp tục",
@@ -798,7 +816,7 @@ const VI: Record<UiMessageKey, string> = {
             <h3>Ngôn ngữ, Quyền thao tác &amp; Quy tắc chung (<code>⚙ Cài đặt → Chung</code>)</h3>
             <ul class="manual-list">
               <li>Ngôn ngữ mặc định là <strong>English</strong>. Đổi ngôn ngữ sẽ cập nhật ngay cả phản hồi AI lẫn giao diện (<code>Tùy chỉnh</code> giữ giao diện tiếng Anh).</li>
-              <li>4 công tắc quyền: <strong>File trong workspace</strong>, <strong>File ngoài workspace</strong>, <strong>Chủ động làm trước, ít hỏi</strong> (tự chọn phương án tốt nhất), và <strong>Quyền Database</strong> (<code>Read-only</code> / <code>Allow Edit</code>).</li>
+              <li>4 công tắc quyền: <strong>File trong workspace</strong>, <strong>File ngoài workspace</strong>, <strong>Chủ động làm trước, ít hỏi</strong> (tự chọn phương án tốt nhất), và <strong>Quyền Database</strong> (<code>Chỉ đọc</code> / <code>Cho phép sửa</code>).</li>
               <li>Quy tắc riêng và trạng thái công tắc được đồng bộ tự động vào <code>~/.gemini/GEMINI.md</code>.</li>
             </ul>
           </div>
@@ -815,7 +833,7 @@ const VI: Record<UiMessageKey, string> = {
             <h3>Quyền thao tác &amp; Hook Guard</h3>
             <ul class="manual-list">
               <li>Các quy tắc được thực thi đồng thời qua prompt và <code>PreToolUse</code> hook guard.</li>
-              <li>Quyền Database mặc định là <strong>Read-only</strong>: các lệnh không sửa dữ liệu (<code>prisma generate</code>, <code>prisma validate</code>, <code>prisma format</code>, <code>SELECT</code>) vẫn được phép; <code>INSERT</code>/<code>UPDATE</code>/<code>DELETE</code>, đổi schema, <code>migrate</code>/<code>push</code> bị chặn cho đến khi bật <strong>Allow Edit</strong>.</li>
+              <li>Quyền Database mặc định là <strong>Chỉ đọc</strong>: các lệnh không sửa dữ liệu (<code>prisma generate</code>, <code>prisma validate</code>, <code>prisma format</code>, <code>SELECT</code>) vẫn được phép; <code>INSERT</code>/<code>UPDATE</code>/<code>DELETE</code>, đổi schema, <code>migrate</code>/<code>push</code> bị chặn cho đến khi bật <strong>Cho phép sửa</strong>.</li>
             </ul>
           </div>
           <div class="manual-card">
@@ -914,12 +932,12 @@ const VI: Record<UiMessageKey, string> = {
   bootComposerPlaceholder: "Đang khởi động CLI... Bạn có thể soạn trước, nhấn Enter để tự gửi khi sẵn sàng",
   bootPendingSendLabel: "Sẽ tự gửi ngay khi CLI sẵn sàng",
   bootCancelPendingBtn: "Hủy",
-  teamLeadModelTag: "Tổng",
-  teamWorkerModelTag: "Phụ",
-  teamLeadModelHeader: "Model CLI Tổng (Lập kế hoạch / Review / Nghiệm thu)",
-  teamWorkerModelHeader: "Model CLI Phụ (Phân tích / Dev / Sửa lỗi)",
-  teamLeadModelTitle: "Model cho CLI Tổng",
-  teamWorkerModelTitle: "Model cho CLI Phụ",
+  teamLeadModelTag: "Điều phối",
+  teamWorkerModelTag: "Thực thi",
+  teamLeadModelHeader: "Model CLI Điều phối (Lập kế hoạch / Review / Nghiệm thu)",
+  teamWorkerModelHeader: "Model CLI Thực thi (Phân tích / Dev / Sửa lỗi)",
+  teamLeadModelTitle: "Model cho CLI Điều phối",
+  teamWorkerModelTitle: "Model cho CLI Thực thi",
   phaseWaiting: "Đang chờ phản hồi...",
   phaseThinking: "Đang suy nghĩ...",
   phaseTool: "Đang chạy công cụ...",
@@ -981,7 +999,7 @@ const JA: Record<UiMessageKey, string> = {
   btnRestartTitle: "再起動・リロードメニュー",
   restartCliItem: "↻ Antigravity CLI を再起動",
   restartExtItem: "⚙ 拡張機能を再起動",
-  reloadWindowItem: "⟳ Reload Antigravity / VS Code",
+  reloadWindowItem: "⟳ Antigravity / VS Code を再読み込み",
   reloadWindowTitle: "Developer: Reload Window",
 
   dropTitle: "ここにドロップしてファイルを添付",
@@ -1021,6 +1039,15 @@ const JA: Record<UiMessageKey, string> = {
   quotaTierCap: "上限枠:",
   quotaPlanLimit: "プラン上限:",
   quotaDailyTokens: "本日トークン:",
+  quotaAgyCardTitle: "Antigravity (agy) クォータ",
+  quotaWeeklyLabel: "週間",
+  quotaWeeklyShort: "週間",
+  quotaPendingRefresh: "更新待ち",
+  quotaTierLabel: "プラン",
+  quotaGemAria: "Gemini クォータ",
+  quotaClaAria: "Claude クォータ",
+  workspaceModeAria: "ワークスペースモード",
+  extVersionTitle: "拡張機能バージョン",
   quotaByModelTitle: "モデル別トークン使用比率（現セッション）",
   quotaDetailsTitle: "セッション詳細 & アカウント情報",
   quotaInputOutput: "入力 / 出力",
@@ -1031,12 +1058,12 @@ const JA: Record<UiMessageKey, string> = {
   quotaOpenTerminalBtn: "ターミナルで agy usage を開く",
   quotaNoData: "使用データがありません。メッセージを送信するか「更新」を押してください。",
 
-  harnessTitle: "Orchestrator Harness",
+  harnessTitle: "Team AI",
   backToChat: "← チャットへ戻る",
   backToChatTitle: "チャット画面に戻る",
-  harnessStopAll: "■ Stop All",
+  harnessStopAll: "■ すべて停止",
   harnessStopAllTitle: "全ワーカー・サブプロセスを緊急停止",
-  harnessBootstrapSkills: "↻ Skills",
+  harnessBootstrapSkills: "↻ スキル",
   harnessBootstrapSkillsTitle: "プロジェクトのスタックを検出して .agents/skills/stack-* を自動生成・更新",
   harnessRefreshTitle: "リソース・状態を更新",
   harnessPlaceholder: "1つの指示を入力すると Spec → Review → 並列実行 → Test → 受入判定まで自動実行します...",
@@ -1050,13 +1077,13 @@ const JA: Record<UiMessageKey, string> = {
   harnessStackTitle: "検出スタック / スキル健全性",
   harnessEmptyPromptHint: "先に指示を入力してください。",
   composerModeChat: "Chat",
-  composerModeHarness: "Harness",
-  composerModeHarnessPlaceholder: "Harness へ依頼するタスクを入力 (Spec → Review → 並列実行 → Test → 受入)...",
+  composerModeHarness: "Team AI",
+  composerModeHarnessPlaceholder: "Team AI へ依頼するタスクを入力 (Spec → Review → 並列実行 → Test → 受入)...",
   harnessActivityLogTitle: "ライブ活動ログ ({count})",
   harnessActiveNow: "実行中",
   harnessNoActivityYet: "CLI からの最初のイベントを待機中...",
   harnessRecentRunsTitle: "最近の実行",
-  harnessSkillsRefreshBtn: "↻ Skills",
+  harnessSkillsRefreshBtn: "↻ スキル",
   harnessStepSpec: "仕様作成",
   harnessStepPlan: "タスク分割",
   harnessStepExec: "実行・テスト",
@@ -1095,7 +1122,7 @@ const JA: Record<UiMessageKey, string> = {
   harnessLegendResult: "↑ 結果",
   harnessLegendError: "✕ エラー",
   harnessLegendPending: "○ 待機",
-  harnessInspDirective: "← 親CLIからの指示",
+  harnessInspDirective: "← 統括CLIからの指示",
   harnessInspResult: "→ 返却結果",
   harnessOpenConsoleBtn: "Console で表示",
   harnessAllFilter: "すべて",
@@ -1150,8 +1177,8 @@ const JA: Record<UiMessageKey, string> = {
   permOutsideLabel: "ワークスペース外のファイル操作",
   permDoFirstLabel: "先に実行して質問を減らす",
   permDbLabel: "DB アクセス (SQL / ORM)",
-  permDbReadonly: "Read-only",
-  permDbReadwrite: "Allow Edit",
+  permDbReadonly: "読み取り専用",
+  permDbReadwrite: "編集を許可",
   permDbHint: "raw SQL と ORM（Prisma 等）に適用。prisma generate 等は read-only 扱いです。",
   permDetailsBtn: "詳細",
   permAllowOnceBtn: "許可して続行",
@@ -1270,7 +1297,7 @@ const JA: Record<UiMessageKey, string> = {
             <h3>言語・権限ルール・共通ルール（<code>⚙ 設定 → 一般</code>）</h3>
             <ul class="manual-list">
               <li>既定の言語は <strong>English</strong> です。切替時に AI 回答言語と UI が即座に切り替わります（<code>カスタム</code> 時 UI は英語）。</li>
-              <li>4 つの権限スイッチ（<strong>ワークスペース内</strong> / <strong>ワークスペース外</strong> / <strong>先に実行して質問を減らす</strong> / <strong>DB アクセス</strong> <code>Read-only</code> ・ <code>Allow Edit</code>）を管理できます。</li>
+              <li>4 つの権限スイッチ（<strong>ワークスペース内</strong> / <strong>ワークスペース外</strong> / <strong>先に実行して質問を減らす</strong> / <strong>DB アクセス</strong> <code>読み取り専用</code> ・ <code>編集を許可</code>）を管理できます。</li>
               <li>カスタムルールと権限状態は <code>~/.gemini/GEMINI.md</code> へ自動同期されます。</li>
             </ul>
           </div>
@@ -1287,7 +1314,7 @@ const JA: Record<UiMessageKey, string> = {
             <h3>権限ルール &amp; Hook ガード</h3>
             <ul class="manual-list">
               <li>ルールはプロンプト指示と <code>PreToolUse</code> Hook ガードの双方で強制されます。</li>
-              <li>DB アクセスは既定で <strong>Read-only</strong> です。非破壊コマンド（<code>prisma generate</code>・<code>prisma validate</code>・<code>prisma format</code>・<code>SELECT</code>）は許可され、<code>INSERT</code>/<code>UPDATE</code>/<code>DELETE</code>・DDL・<code>migrate</code>/<code>push</code> は <strong>Allow Edit</strong> に切り替えない限りブロックされます。</li>
+              <li>DB アクセスは既定で <strong>読み取り専用</strong> です。非破壊コマンド（<code>prisma generate</code>・<code>prisma validate</code>・<code>prisma format</code>・<code>SELECT</code>）は許可され、<code>INSERT</code>/<code>UPDATE</code>/<code>DELETE</code>・DDL・<code>migrate</code>/<code>push</code> は <strong>編集を許可</strong> に切り替えない限りブロックされます。</li>
             </ul>
           </div>
           <div class="manual-card">
@@ -1388,10 +1415,10 @@ const JA: Record<UiMessageKey, string> = {
   bootCancelPendingBtn: "キャンセル",
   teamLeadModelTag: "統括",
   teamWorkerModelTag: "実行",
-  teamLeadModelHeader: "親CLIモデル（計画・レビュー・検収）",
-  teamWorkerModelHeader: "子CLIモデル（分析・実装・修正）",
-  teamLeadModelTitle: "親CLIのモデル",
-  teamWorkerModelTitle: "子CLIのモデル",
+  teamLeadModelHeader: "統括CLIモデル（計画・レビュー・検収）",
+  teamWorkerModelHeader: "実行CLIモデル（分析・実装・修正）",
+  teamLeadModelTitle: "統括CLIのモデル",
+  teamWorkerModelTitle: "実行CLIのモデル",
   phaseWaiting: "応答を待機中...",
   phaseThinking: "思考中...",
   phaseTool: "ツールを実行中...",

@@ -480,6 +480,79 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     let out = defs;
     const laneOffsetLeft = new Map<string, number>();
     const laneOffsetRight = new Map<string, number>();
+    const placedLabels: Array<{ l: number; r: number; t: number; b: number }> = [];
+    const seenGroupLabels = new Set<string>();
+
+    const allObstacles: Array<{ l: number; r: number; t: number; b: number }> = [];
+    stage.querySelectorAll<HTMLElement>("[data-h-node], .h-tier-label").forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      allObstacles.push({
+        l: r.left - stRect.left - 3,
+        r: r.right - stRect.left + 3,
+        t: r.top - stRect.top - 2,
+        b: r.bottom - stRect.top + 2,
+      });
+    });
+
+    const overlaps = (
+      a: { l: number; r: number; t: number; b: number },
+      b: { l: number; r: number; t: number; b: number }
+    ) => !(a.r < b.l || a.l > b.r || a.b < b.t || a.t > b.b);
+
+    const isClearRect = (rect: { l: number; r: number; t: number; b: number }) => {
+      if (rect.l < 1 || rect.r > W - 1 || rect.t < 0 || rect.b > H) return false;
+      for (const obs of allObstacles) {
+        if (overlaps(rect, obs)) return false;
+      }
+      for (const placed of placedLabels) {
+        if (overlaps(rect, placed)) return false;
+      }
+      return true;
+    };
+
+    const getTierRowBounds = (id: string) => {
+      const el = stage.querySelector<HTMLElement>(`[data-h-node="${safeCssEscape(id)}"]`);
+      const group = el?.closest<HTMLElement>(".h-tier-group");
+      const labelEl = group?.querySelector<HTMLElement>(".h-tier-label");
+      const rowEl = group?.querySelector<HTMLElement>(".h-tier-row");
+      const labelRect = labelEl?.getBoundingClientRect();
+      const rowRect = rowEl?.getBoundingClientRect();
+      return {
+        labelTop: labelRect ? labelRect.top - stRect.top : null,
+        rowTop: rowRect ? rowRect.top - stRect.top : null,
+      };
+    };
+
+    const tryPlaceLabel = (
+      cx: number,
+      cy: number,
+      text: string,
+      col: string,
+      candidates?: Array<{ x: number; y: number }>
+    ) => {
+      const padW = Math.max(36, text.length * 6.2 + 12);
+      const h = 15;
+      const tries = candidates || [{ x: cx, y: cy }];
+      for (const pt of tries) {
+        const rect = {
+          l: pt.x - padW / 2,
+          r: pt.x + padW / 2,
+          t: pt.y - h / 2,
+          b: pt.y + h / 2,
+        };
+        if (isClearRect(rect)) {
+          placedLabels.push(rect);
+          out += `<rect x="${rect.l}" y="${rect.t}" width="${padW}" height="${h}" rx="3" fill="var(--vscode-editor-background, #141416)" stroke="${col}" stroke-width="0.9"></rect>`;
+          out += `<text x="${pt.x}" y="${pt.y + 3.5}" text-anchor="middle" fill="${col}" font-size="10" font-family="var(--ag-mono, monospace)" font-weight="600">${escapeHtml(text)}</text>`;
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // Track horizontal fan-out/fan-in offsets per target node so multiple edges never overlap
+    const dirTargetOffsets = new Map<string, number>();
 
     lastRenderedEdges.forEach((e) => {
       const a = rectOf(e.from);
@@ -492,31 +565,60 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       let d = "";
       let lx = 0;
       let ly = 0;
+      let labelCandidates: Array<{ x: number; y: number }> | undefined;
+      let labelDedupKey: string | null = null;
 
       if (e.lane === "left") {
         const idx = laneOffsetLeft.size;
         laneOffsetLeft.set(`${e.from}->${e.to}`, idx);
-        const xBus = Math.max(4, 6 + (idx % 2) * 3);
-        d = `M ${a.l} ${a.cy} L ${xBus} ${a.cy} L ${xBus} ${b.cy} L ${b.l - 2} ${b.cy}`;
-        lx = xBus + 24;
-        ly = a.cy - 9;
+        const xBus = Math.max(5, 7 + (idx % 2) * 3);
+        const { labelTop } = getTierRowBounds(e.from);
+        const exitY = a.cy;
+        d = `M ${a.l} ${exitY} L ${xBus} ${exitY} L ${xBus} ${b.cy} L ${b.l - 2} ${b.cy}`;
+        const padW = e.label ? Math.max(36, e.label.length * 6.2 + 12) : 40;
+        lx = xBus + padW / 2 + 5;
+        ly = exitY - 10;
+        labelCandidates = [
+          { x: lx, y: exitY - 10 },
+          { x: lx, y: exitY + 10 },
+          ...(labelTop !== null ? [{ x: lx, y: labelTop - 9 }] : []),
+        ];
       } else if (e.lane === "right") {
         const idx = laneOffsetRight.size;
         laneOffsetRight.set(`${e.from}->${e.to}`, idx);
-        const xBus = Math.min(W - 4, W - 6 - (idx % 2) * 3);
-        d = `M ${a.r} ${a.cy} L ${xBus} ${a.cy} L ${xBus} ${b.cy} L ${b.r + 2} ${b.cy}`;
-        lx = xBus - 24;
-        ly = a.cy - 9;
-      } else if (e.lane === "left-in") {
-        const xBus = 13;
-        d = `M ${a.l + 10} ${a.b} L ${a.l + 10} ${a.b + 7} L ${xBus} ${a.b + 7} L ${xBus} ${b.cy - 5} L ${b.l - 2} ${b.cy - 5}`;
-        lx = xBus + 26;
-        ly = b.cy - 14;
-      } else if (e.lane === "right-in") {
-        const xBus = W - 13;
-        d = `M ${a.r - 10} ${a.b} L ${a.r - 10} ${a.b + 7} L ${xBus} ${a.b + 7} L ${xBus} ${b.cy - 5} L ${b.r + 2} ${b.cy - 5}`;
-        lx = xBus - 26;
-        ly = b.cy - 14;
+        const xBus = Math.min(W - 5, W - 7 - (idx % 2) * 3);
+        const { labelTop } = getTierRowBounds(e.from);
+        const exitY = a.cy;
+        d = `M ${a.r} ${exitY} L ${xBus} ${exitY} L ${xBus} ${b.cy} L ${b.r + 2} ${b.cy}`;
+        const padW = e.label ? Math.max(36, e.label.length * 6.2 + 12) : 40;
+        lx = xBus - padW / 2 - 5;
+        ly = exitY - 10;
+        labelCandidates = [
+          { x: lx, y: exitY - 10 },
+          { x: lx, y: exitY + 10 },
+          ...(labelTop !== null ? [{ x: lx, y: labelTop - 9 }] : []),
+        ];
+      } else if (e.lane === "left-in" || e.lane === "right-in") {
+        // Route strictly in the side gutter and across the empty gap ABOVE the target tier label,
+        // then drop vertically into the target card top edge so sibling cards are NEVER crossed.
+        const isLeft = e.lane === "left-in";
+        const xBus = isLeft ? 15 : W - 15;
+        const startX = isLeft ? a.l + 10 : a.r - 10;
+        const { labelTop, rowTop } = getTierRowBounds(e.to);
+        const safeAnchorTop = Math.min(labelTop ?? b.t, rowTop ?? b.t, b.t);
+        const turnY = Math.max(a.b + 8, safeAnchorTop - 24);
+        const slotIdx = dirTargetOffsets.get(e.to) ?? 0;
+        dirTargetOffsets.set(e.to, slotIdx + 1);
+        const targetX = b.cx + (isLeft ? -18 : 18) + slotIdx * 5;
+        d = `M ${startX} ${a.b} L ${startX} ${a.b + 7} L ${xBus} ${a.b + 7} L ${xBus} ${turnY} L ${targetX} ${turnY} L ${targetX} ${b.t - 2}`;
+        const padW = e.label ? Math.max(36, e.label.length * 6.2 + 12) : 44;
+        lx = isLeft ? xBus + padW / 2 + 6 : xBus - padW / 2 - 6;
+        ly = turnY - 9;
+        labelDedupKey = `dir:${e.lane}:${Math.round(turnY / 16)}:${e.label || ""}`;
+        labelCandidates = [
+          { x: lx, y: turnY },
+          { x: isLeft ? b.l + padW / 2 : b.r - padW / 2, y: turnY },
+        ];
       } else if (Math.abs(a.cy - b.cy) < 12) {
         if (a.cx < b.cx) {
           d = `M ${a.r} ${a.cy} L ${b.l - 2} ${b.cy}`;
@@ -525,31 +627,53 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           d = `M ${a.l} ${a.cy} L ${b.r + 2} ${b.cy}`;
           lx = (a.l + b.r) / 2;
         }
-        ly = a.cy - 9;
+        ly = a.cy - 10;
       } else {
-        const midY = (a.b + b.t) / 2;
-        d = `M ${a.cx} ${a.b} L ${a.cx} ${midY} L ${b.cx} ${midY} L ${b.cx} ${b.t - 2}`;
+        // Place the horizontal fan-out/fan-in bus cleanly ABOVE the target tier label (never across it).
+        // For multi-tier skip edges (e.g. T1 -> T5), hug the gap just above the target tier so the
+        // horizontal bend never cuts across an intermediate row.
+        const { labelTop } = getTierRowBounds(e.to);
+        const gapTop = a.b + 10;
+        const gapBottom = labelTop !== null ? labelTop - 6 : b.t - 8;
+        const isMultiTier = b.t - a.b > 110;
+        const busY =
+          gapBottom > gapTop
+            ? isMultiTier
+              ? Math.max(gapTop, gapBottom - 6)
+              : (gapTop + gapBottom) / 2
+            : labelTop !== null
+            ? Math.max(a.b + 4, labelTop - 6)
+            : (a.b + b.t) / 2;
+        d = `M ${a.cx} ${a.b} L ${a.cx} ${busY} L ${b.cx} ${busY} L ${b.cx} ${b.t - 2}`;
         lx = (a.cx + b.cx) / 2;
-        ly = midY;
+        ly = busY;
+        labelDedupKey = `flow:${e.to}:${e.type}:${e.label || ""}`;
+        labelCandidates = [
+          { x: lx, y: busY },
+          { x: b.cx, y: busY },
+          { x: a.cx, y: busY },
+        ];
       }
 
       const dashed = e.type === "pending" || e.type === "error";
-      const sw = e.type === "directive" || e.type === "error" ? 1.5 : 1.2;
+      const sw = e.type === "directive" || e.type === "error" ? 1.5 : 1.25;
       out += `<g class="${cls}">`;
-      out += `<path d="${d}" fill="none" stroke="${col}" stroke-width="${sw}"${dashed ? ' stroke-dasharray="4 3"' : ""}${e.anim ? ' class="h-edge-anim"' : ""} marker-end="url(#h-arr-${e.type})"></path>`;
+      out += `<path d="${d}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-linejoin="round"${dashed ? ' stroke-dasharray="4 3"' : ""}${e.anim ? ' class="h-edge-anim"' : ""} marker-end="url(#h-arr-${e.type})"></path>`;
       const isBusLane =
         e.lane === "left" ||
         e.lane === "right" ||
         e.lane === "left-in" ||
         e.lane === "right-in";
-      const showLabel =
+      const allowLabel =
         Boolean(e.label) &&
         (!isBusLane || W >= 340) &&
-        (isRelated || e.type === "directive" || e.type === "error");
-      if (showLabel && e.label) {
-        const padW = Math.max(40, e.label.length * 6.2 + 12);
-        out += `<rect x="${lx - padW / 2}" y="${ly - 8}" width="${padW}" height="16" rx="3" fill="var(--vscode-editor-background, #141416)" stroke="${col}" stroke-width="0.9"></rect>`;
-        out += `<text x="${lx}" y="${ly + 3.5}" text-anchor="middle" fill="${col}" font-size="10.5" font-family="var(--ag-mono, monospace)" font-weight="600">${escapeHtml(e.label)}</text>`;
+        (isRelated || e.type === "directive" || e.type === "error" || e.type === "pending") &&
+        (!labelDedupKey || !seenGroupLabels.has(labelDedupKey));
+      if (allowLabel && e.label) {
+        const placed = tryPlaceLabel(lx, ly, e.label, col, labelCandidates);
+        if (placed && labelDedupKey) {
+          seenGroupLabels.add(labelDedupKey);
+        }
       }
       out += `</g>`;
     });
@@ -687,10 +811,11 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       ? `${t(locale, "harnessCoordLabel")} (${leadTag})`
       : `${t(locale, getRoleLabelKey(selAgent.role))} (${selAgent.id})`;
     const shortModel = selAgent?.model ? selAgent.model.replace(/^gemini-/, "") : "";
+    const taskUnit = locale === "vi" ? "việc" : locale === "ja" ? "タスク" : "tasks";
     const metaParts = effectiveLead
       ? [
           run.stage,
-          `${run.tasks.filter((tk) => tk.status === "completed").length}/${run.tasks.length} tasks`,
+          `${run.tasks.filter((tk) => tk.status === "completed").length}/${run.tasks.length} ${taskUnit}`,
           `${formatShortTokens(run.usage.totalTokens)} tok`,
         ]
       : [
@@ -1039,7 +1164,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
 
     const reqLabel = locale === "vi" ? "Yêu cầu" : locale === "ja" ? "依頼" : "Request";
     const noticeHtml = noticeText
-      ? `<div class="h-inline-notice lv-${escapeHtml(noticeLevel)}"><span>${escapeHtml(noticeText)}</span><button type="button" class="h-notice-close" data-h-dismiss-notice title="Close">×</button></div>`
+      ? `<div class="h-inline-notice lv-${escapeHtml(noticeLevel)}"><span>${escapeHtml(noticeText)}</span><button type="button" class="h-notice-close" data-h-dismiss-notice title="${escapeHtml(t(locale, "closeTitle"))}">×</button></div>`
       : "";
     const recentTitle = locale === "vi" ? "Lịch sử chạy gần đây" : locale === "ja" ? "最近の実行履歴" : "Recent runs";
     const viewBtnLabel = locale === "vi" ? "Xem" : locale === "ja" ? "表示" : "View";

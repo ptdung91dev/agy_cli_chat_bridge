@@ -160,14 +160,14 @@ export function validateChildProcessKillTarget(
     return {
       allowed: false,
       reasonCode: "invalid_pid",
-      reason: "無効なプロセス ID です。",
+      reason: "Invalid process ID.",
     };
   }
   if (!acpPid || targetPid === acpPid) {
     return {
       allowed: false,
       reasonCode: "parent_protected",
-      reason: "親 ACP プロセス自体は個別終了できません（停止または強制停止を使用してください）。",
+      reason: "The parent ACP process cannot be killed individually (use Stop or Force Stop).",
     };
   }
   const target = descendants.find((d) => d.pid === targetPid);
@@ -175,7 +175,7 @@ export function validateChildProcessKillTarget(
     return {
       allowed: false,
       reasonCode: "not_found",
-      reason: `プロセス PID ${targetPid} はすでに終了しているか、現在の配下に見つかりません。`,
+      reason: `Process PID ${targetPid} has already exited or is not a descendant process.`,
     };
   }
   const role = classifyChildProcessRole(
@@ -188,7 +188,7 @@ export function validateChildProcessKillTarget(
     return {
       allowed: false,
       reasonCode: "mcp_protected",
-      reason: `PID ${targetPid} (${target.name}) はセッション共用の MCP サーバーのため、個別終了は無効です。`,
+      reason: `PID ${targetPid} (${target.name}) is a shared MCP server and cannot be killed individually.`,
     };
   }
   return { allowed: true, target, role };

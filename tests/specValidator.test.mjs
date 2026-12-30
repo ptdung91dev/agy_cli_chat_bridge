@@ -297,4 +297,92 @@ describe("specValidator & DAG scheduling", () => {
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  it("resolveEffectiveComplexity honors AI small fast-path and enforces deterministic guardrails", async () => {
+    const { resolveEffectiveComplexity } = await loadBundledModule(
+      "src/orchestrator/specValidator.ts"
+    );
+    const baseReq = (n) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `R${i + 1}`,
+        text: `Req ${i + 1}`,
+        priority: "must",
+        changeLocations: [{ path: `src/f${i + 1}.ts`, kind: "modify" }],
+        acceptance: [{ id: `A${i + 1}`, how: "static", check: `src/f${i + 1}.ts`, expect: "exists" }],
+      }));
+    const suggestedTask = {
+      id: "T1",
+      title: "Fix PDF bug",
+      role: "worker",
+      requirementIds: ["R1"],
+      dependsOn: [],
+      ownedPaths: ["src/f1.ts"],
+      forbiddenPaths: [],
+      brief: "Fix unfocus style and scroll zoom",
+    };
+
+    // 1) Focused small task -> AI says small -> skips spec review, planner, and final acceptor
+    const smallSpec = {
+      runId: "r-small",
+      version: 1,
+      originalRequest: "A long Vietnamese description explaining two small PDF bugs in detail over 150 characters...",
+      interpretation: "Two small PDF fixes",
+      goals: ["Fix PDF"],
+      nonGoals: [],
+      assumptions: [],
+      requirements: baseReq(2),
+      constraints: [],
+      sharedFiles: [],
+      openQuestions: [],
+      complexity: {
+        tier: "small",
+        score: 2,
+        reason: "2 small UI tweaks in isolated PDF viewer",
+        skipSpecReview: true,
+        skipPlanner: true,
+        skipFinalAcceptor: true,
+        suggestedMaxReviewRounds: 1,
+        suggestedTasks: [suggestedTask],
+      },
+    };
+    const effSmall = resolveEffectiveComplexity(smallSpec);
+    assert.equal(effSmall.tier, "small");
+    assert.equal(effSmall.aiAssessed, true);
+    assert.equal(effSmall.overriddenByGuardrail, false);
+    assert.equal(effSmall.skipSpecReview, true);
+    assert.equal(effSmall.skipPlanner, true);
+    assert.equal(effSmall.skipFinalAcceptor, true);
+    assert.equal(effSmall.maxReviewRounds, 1);
+    assert.equal(effSmall.suggestedTasks.length, 1);
+
+    // 2) Guardrail: AI says small, but spec has high-risk assumption -> upgraded to medium
+    const riskySpec = {
+      ...smallSpec,
+      assumptions: [{ id: "AS1", text: "May break auth", risk: "high", confirmedByUser: false }],
+    };
+    const effRisky = resolveEffectiveComplexity(riskySpec);
+    assert.equal(effRisky.tier, "medium");
+    assert.equal(effRisky.overriddenByGuardrail, true);
+    assert.equal(effRisky.skipSpecReview, false);
+    assert.equal(effRisky.skipFinalAcceptor, false);
+
+    // 3) Guardrail: AI says medium, but 6 requirements -> upgraded to large
+    const largeSpec = {
+      ...smallSpec,
+      requirements: baseReq(6),
+      complexity: { tier: "medium", score: 5, reason: "looks medium" },
+    };
+    const effLarge = resolveEffectiveComplexity(largeSpec);
+    assert.equal(effLarge.tier, "large");
+    assert.equal(effLarge.overriddenByGuardrail, true);
+    assert.equal(effLarge.skipPlanner, false);
+    assert.equal(effLarge.maxReviewRounds, 3);
+
+    // 4) Fallback when AI omits complexity
+    const legacySpec = { ...smallSpec, complexity: undefined, originalRequest: "tiny fix" };
+    const effLegacy = resolveEffectiveComplexity(legacySpec);
+    assert.equal(effLegacy.aiAssessed, false);
+    assert.equal(effLegacy.tier, "small");
+    assert.equal(effLegacy.skipPlanner, false);
+  });
 });

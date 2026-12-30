@@ -22,13 +22,13 @@ export interface ParsedSkillDocument {
 export function validateSkillName(name: string): string | null {
   const trimmed = name.trim();
   if (!trimmed) {
-    return "スキル名を入力してください。";
+    return "Please enter a skill name.";
   }
   if (trimmed.includes("..") || trimmed.includes("/") || trimmed.includes("\\")) {
-    return "スキル名にパス区切り文字は使用できません。";
+    return "Skill name cannot contain path separators.";
   }
   if (!SKILL_NAME_REGEX.test(trimmed)) {
-    return "スキル名は小文字英数字・ハイフン・アンダースコアのみ（先頭は英数字、最大64文字）にしてください。";
+    return "Skill name must contain only lowercase letters, numbers, hyphens, and underscores (starting with a letter or number, max 64 chars).";
   }
   return null;
 }
@@ -48,7 +48,7 @@ function assertInsideDirectory(parentDir: string, targetPath: string): void {
   const resolvedTarget = path.resolve(targetPath);
   const rel = path.relative(resolvedParent, resolvedTarget);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
-    throw new Error(`許可されていないパスです: ${targetPath}`);
+    throw new Error(`Disallowed path: ${targetPath}`);
   }
 }
 
@@ -223,7 +223,7 @@ function readSkillsManifest(workspaceRoot: string): {
   const raw = fs.readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, "");
   const parsed = JSON.parse(raw) as unknown;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(".agents/skills.json のルートがオブジェクトではありません。");
+    throw new Error(".agents/skills.json root must be an object.");
   }
   const manifest = parsed as SkillsManifest;
   const excluded = Array.isArray(manifest.exclude)
@@ -369,7 +369,7 @@ export function readWorkspaceSkillDetail(
   assertInsideDirectory(rootDir, dirPath);
   const filePath = path.join(dirPath, "SKILL.md");
   if (!fs.existsSync(filePath)) {
-    throw new Error(`スキル '${dirName}' の SKILL.md が見つかりません。`);
+    throw new Error(`SKILL.md not found for skill '${dirName}'.`);
   }
 
   const rawContent = fs.readFileSync(filePath, "utf8");
@@ -412,7 +412,7 @@ export function saveWorkspaceSkill(
 ): WorkspaceSkillDetail {
   const description = input.description.trim();
   if (!description) {
-    throw new Error("スキルの説明（description）を入力してください。");
+    throw new Error("Please enter a skill description.");
   }
 
   if (input.isNew) {
@@ -426,7 +426,7 @@ export function saveWorkspaceSkill(
     const targetDir = path.join(rootDir, cleanName);
     assertInsideDirectory(rootDir, targetDir);
     if (fs.existsSync(targetDir)) {
-      throw new Error(`スキル '${cleanName}' はすでに存在します。`);
+      throw new Error(`Skill '${cleanName}' already exists.`);
     }
     fs.mkdirSync(targetDir, { recursive: true });
     const filePath = path.join(targetDir, "SKILL.md");
@@ -438,14 +438,14 @@ export function saveWorkspaceSkill(
   const source: WorkspaceSkillSource = input.source === "gemini" ? "gemini" : "agents";
   const dirName = (input.dirName || "").trim();
   if (!dirName || dirName.includes("..") || dirName.includes("/") || dirName.includes("\\")) {
-    throw new Error("編集対象のスキル名が不正です。");
+    throw new Error("Invalid skill name for editing.");
   }
   const rootDir = getSkillsRootDir(workspaceRoot, source);
   const targetDir = path.join(rootDir, dirName);
   assertInsideDirectory(rootDir, targetDir);
   const filePath = path.join(targetDir, "SKILL.md");
   if (!fs.existsSync(filePath)) {
-    throw new Error(`スキル '${dirName}' の SKILL.md が見つかりません。`);
+    throw new Error(`SKILL.md not found for skill '${dirName}'.`);
   }
 
   const existingRaw = fs.readFileSync(filePath, "utf8");
@@ -472,7 +472,7 @@ export function setWorkspaceSkillEnabled(
 ): void {
   const cleanName = skillName.trim();
   if (!cleanName) {
-    throw new Error("スキル名が空です。");
+    throw new Error("Skill name is empty.");
   }
 
   const manifestPath = getSkillsManifestPath(workspaceRoot);
@@ -485,11 +485,11 @@ export function setWorkspaceSkillEnabled(
       parsed = JSON.parse(raw);
     } catch {
       throw new Error(
-        ".agents/skills.json の JSON 形式が不正なため更新できませんでした。手動で修正してください。"
+        ".agents/skills.json contains invalid JSON and cannot be updated. Please fix it manually."
       );
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error(".agents/skills.json のルートがオブジェクトではありません。");
+      throw new Error(".agents/skills.json root must be an object.");
     }
     manifest = parsed as SkillsManifest;
   }
@@ -523,13 +523,13 @@ export function deleteWorkspaceSkill(
 ): void {
   const cleanDir = dirName.trim();
   if (!cleanDir || cleanDir.includes("..") || cleanDir.includes("/") || cleanDir.includes("\\")) {
-    throw new Error("削除対象のスキル名が不正です。");
+    throw new Error("Invalid skill name for deletion.");
   }
   const rootDir = getSkillsRootDir(workspaceRoot, source);
   const targetDir = path.join(rootDir, cleanDir);
   assertInsideDirectory(rootDir, targetDir);
   if (!fs.existsSync(targetDir)) {
-    throw new Error(`スキル '${cleanDir}' が見つかりません。`);
+    throw new Error(`Skill '${cleanDir}' not found.`);
   }
 
   fs.rmSync(targetDir, { recursive: true, force: false });

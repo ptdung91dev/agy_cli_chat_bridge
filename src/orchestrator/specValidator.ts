@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type {
+  ComplexityAssessment,
   DagTask,
   ReviewFinding,
   RunFlowTier,
@@ -85,6 +86,106 @@ export function classifyFlowTier(originalRequest: string, spec?: RunSpec): RunFl
     return "large";
   }
   return "medium";
+}
+
+export interface EffectiveComplexity {
+  tier: RunFlowTier;
+  score: number;
+  reason: string;
+  aiAssessed: boolean;
+  overriddenByGuardrail: boolean;
+  skipSpecReview: boolean;
+  maxSpecRounds: number;
+  skipPlanner: boolean;
+  skipFinalAcceptor: boolean;
+  maxReviewRounds: number;
+  suggestedTasks: DagTask[];
+}
+
+/**
+ * Resolve effective execution complexity by combining the AI's codebase-grounded
+ * self-assessment with deterministic safety guardrails so simple tasks stay fast
+ * while wide/high-risk/ambiguous changes still receive full review rigor.
+ */
+export function resolveEffectiveComplexity(
+  spec: RunSpec,
+  currentFlowTier?: RunFlowTier
+): EffectiveComplexity {
+  const locCount = Array.isArray(spec.requirements)
+    ? spec.requirements.reduce((sum, r) => sum + (Array.isArray(r.changeLocations) ? r.changeLocations.length : 0), 0)
+    : 0;
+  const reqCount = Array.isArray(spec.requirements) ? spec.requirements.length : 0;
+  const sharedCount = Array.isArray(spec.sharedFiles) ? spec.sharedFiles.length : 0;
+  const hasHighRiskAssumption =
+    Array.isArray(spec.assumptions) && spec.assumptions.some((a) => a.risk === "high" && !a.confirmedByUser);
+  const hasOpenQuestions = Array.isArray(spec.openQuestions) && spec.openQuestions.length > 0;
+
+  const fallbackTier = currentFlowTier || classifyFlowTier(spec.originalRequest || "", spec);
+  const ai: ComplexityAssessment | undefined = spec.complexity;
+  const aiAssessed = Boolean(ai && (ai.tier === "small" || ai.tier === "medium" || ai.tier === "large"));
+
+  let tier: RunFlowTier = aiAssessed ? ai!.tier : fallbackTier;
+  const scoreRaw = typeof ai?.score === "number" && Number.isFinite(ai.score) ? Math.round(ai.score) : undefined;
+  let score = scoreRaw !== undefined ? Math.max(1, Math.min(10, scoreRaw)) : tier === "small" ? 2 : tier === "medium" ? 5 : 8;
+  let overriddenByGuardrail = false;
+
+  // Deterministic floor guardrails prevent under-classifying large or risky specs
+  if (locCount >= 10 || reqCount >= 6) {
+    if (tier !== "large") overriddenByGuardrail = true;
+    tier = "large";
+    score = Math.max(score, 7);
+  } else if (
+    locCount >= 6 ||
+    reqCount >= 4 ||
+    sharedCount >= 2 ||
+    hasHighRiskAssumption ||
+    hasOpenQuestions
+  ) {
+    if (tier === "small") overriddenByGuardrail = true;
+    if (tier === "small") {
+      tier = "medium";
+      score = Math.max(score, 4);
+    }
+  }
+
+  const rawSuggested = Array.isArray(ai?.suggestedTasks) ? ai!.suggestedTasks : [];
+  const canSkipPlanner =
+    tier !== "large" &&
+    rawSuggested.length > 0 &&
+    rawSuggested.length <= 2 &&
+    ai?.skipPlanner !== false;
+
+  const skipSpecReview =
+    tier === "small" && !hasHighRiskAssumption && !hasOpenQuestions && ai?.skipSpecReview !== false;
+  const maxSpecRounds = skipSpecReview ? 1 : 2;
+  const skipFinalAcceptor =
+    tier === "small" && !hasHighRiskAssumption && !hasOpenQuestions && ai?.skipFinalAcceptor !== false;
+  const maxReviewRounds =
+    tier === "small"
+      ? 1
+      : tier === "medium"
+      ? Math.max(1, Math.min(2, ai?.suggestedMaxReviewRounds ?? 2))
+      : Math.max(2, Math.min(3, ai?.suggestedMaxReviewRounds ?? 3));
+
+  const reason =
+    (typeof ai?.reason === "string" && ai.reason.trim()) ||
+    (overriddenByGuardrail
+      ? `Upgraded to ${tier} by scope/risk guardrails (${reqCount} req, ${locCount} locations)`
+      : `Classified as ${tier} (${reqCount} req, ${locCount} locations)`);
+
+  return {
+    tier,
+    score,
+    reason,
+    aiAssessed,
+    overriddenByGuardrail,
+    skipSpecReview,
+    maxSpecRounds,
+    skipPlanner: canSkipPlanner,
+    skipFinalAcceptor,
+    maxReviewRounds,
+    suggestedTasks: canSkipPlanner ? rawSuggested : [],
+  };
 }
 
 /** Hard deterministic validator for Step 0 Spec (0 tokens). */

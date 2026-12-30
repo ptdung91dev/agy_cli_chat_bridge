@@ -1255,7 +1255,15 @@ function applyUiLocaleToDom(): void {
   renderHistoryList();
   renderQueueTray();
   renderCheckpointsUI();
-  if (latestQuota) renderQuota(latestQuota);
+  if (latestQuota) {
+    renderQuota(latestQuota);
+  } else {
+    const wk = t(loc, "quotaWeeklyShort");
+    quotaGem5hWrap.dataset.tooltip = "Gemini 5h: ...";
+    quotaGem1wWrap.dataset.tooltip = `Gemini ${wk}: ...`;
+    quotaCla5hWrap.dataset.tooltip = "Claude 5h: ...";
+    quotaCla1wWrap.dataset.tooltip = `Claude ${wk}: ...`;
+  }
   if (latestRuntime) renderProcessStatus(latestRuntime);
   syncComposerExecModeUI();
   syncCliReadinessUI();
@@ -3814,13 +3822,14 @@ function updateThoughtSummary(turn: ActiveTurnNodes, isDone: boolean): void {
   const elapsedSec = ((Date.now() - turn.startedAt) / 1000).toFixed(1);
   const loc = getUiLocale();
   const elapsedLabel = t(loc, "elapsedUnit", { sec: elapsedSec });
+  const charUnit = loc === "vi" ? "ký tự" : loc === "ja" ? "文字" : "chars";
   if (isDone) {
     turn.thoughtSpinnerEl.classList.add("hidden");
-    turn.thoughtSummaryTextEl.textContent = `💭 ${t(loc, "thoughtTitle")} (${elapsedLabel} · ${formatNum(turn.thoughtCharsTotal)} chars)`;
+    turn.thoughtSummaryTextEl.textContent = `💭 ${t(loc, "thoughtTitle")} (${elapsedLabel} · ${formatNum(turn.thoughtCharsTotal)} ${charUnit})`;
   } else {
     turn.thoughtSpinnerEl.classList.remove("hidden");
     const countPart =
-      turn.thoughtCharsTotal > 0 ? ` · ${formatNum(turn.thoughtCharsTotal)} chars` : "";
+      turn.thoughtCharsTotal > 0 ? ` · ${formatNum(turn.thoughtCharsTotal)} ${charUnit}` : "";
     turn.thoughtSummaryTextEl.textContent = `${t(loc, "phaseThinking")} (${elapsedLabel}${countPart})`;
   }
 }
@@ -3924,11 +3933,12 @@ function startAssistantTurn(modelId?: string, modelLabel?: string): void {
   };
 
   thought.details.addEventListener("toggle", () => {
+    const loc = getUiLocale();
     if (thought.details.open) {
-      thought.hintEl.textContent = "閉じる";
+      thought.hintEl.textContent = loc === "vi" ? "Đóng" : loc === "ja" ? "閉じる" : "Hide";
       syncThoughtBodyIfOpen(turn);
     } else {
-      thought.hintEl.textContent = getUiLocale() === "vi" ? "Mở" : getUiLocale() === "ja" ? "表示" : "Show";
+      thought.hintEl.textContent = loc === "vi" ? "Mở" : loc === "ja" ? "表示" : "Show";
     }
   });
 
@@ -4314,7 +4324,10 @@ function finishAssistantTurn(
     activeTurn.modelBadgeEl.textContent = `✦ ${finalModelText}`;
 
     if (turnTokens && turnTokens.total > 0) {
-      activeTurn.turnTokensEl.textContent = `${formatNum(turnTokens.input)} in / ${formatNum(turnTokens.output)} out tok`;
+      const loc = getUiLocale();
+      const inLbl = loc === "vi" ? "vào" : loc === "ja" ? "入力" : "in";
+      const outLbl = loc === "vi" ? "ra" : loc === "ja" ? "出力" : "out";
+      activeTurn.turnTokensEl.textContent = `${formatNum(turnTokens.input)} ${inLbl} / ${formatNum(turnTokens.output)} ${outLbl} tok`;
     }
 
     if (error) {
@@ -4484,21 +4497,22 @@ function renderQuota(q: QuotaState): void {
   const ctxRemaining = Math.max(0, q.contextLimit - q.contextUsed);
   const ctxLevel = getLevelClass(ctxPct);
 
+  const roundPct = (v: number) => Math.max(0, Math.min(100, Math.round(v * 10) / 10));
   const hasDailyLimit = Boolean(q.dailyLimit && q.dailyLimit > 0);
-  const dailyPct =
-    hasDailyLimit && q.dailyLimit
-      ? Math.min(100, Math.round((q.dailyRequests / q.dailyLimit) * 1000) / 10)
-      : 0;
   const dailyRemaining =
     hasDailyLimit && q.dailyLimit ? Math.max(0, q.dailyLimit - q.dailyRequests) : null;
-  const dailyLevel = getLevelClass(dailyPct);
+  const dailyRemainingPct =
+    hasDailyLimit && q.dailyLimit && dailyRemaining !== null
+      ? roundPct((dailyRemaining / q.dailyLimit) * 100)
+      : 0;
+  const dailyRemainingLevel = getRemainingLevelClass(dailyRemainingPct);
   const agy = q.agyQuota;
 
-  const fmtQuotaLeft = (pct: number) =>
-    loc === "vi" ? `còn ${pct}%` : loc === "ja" ? `残り ${pct}%` : `${pct}% left`;
-  const fmtQuotaUsed = (pct: number) =>
-    loc === "vi" ? `đã dùng ${pct}%` : loc === "ja" ? `使用済 ${pct}%` : `${pct}% used`;
-  const weeklyTipLabel = loc === "vi" ? "1 tuần" : loc === "ja" ? "週間" : "1w";
+  const fmtQuotaLeft = (pct: number) => {
+    const rounded = roundPct(pct);
+    return loc === "vi" ? `còn ${rounded}%` : loc === "ja" ? `残り ${rounded}%` : `${rounded}% left`;
+  };
+  const weeklyTipLabel = t(loc, "quotaWeeklyShort");
 
   const updateIndicator = (
     wrap: HTMLElement,
@@ -4510,8 +4524,7 @@ function renderQuota(q: QuotaState): void {
   ) => {
     const circ = isPie ? QUOTA_PIE_CIRCUMFERENCE : QUOTA_RING_CIRCUMFERENCE;
     const hasVal = typeof pctRaw === "number" && Number.isFinite(pctRaw);
-    const pct = hasVal ? Math.max(0, Math.min(100, Math.round(pctRaw! * 10) / 10)) : 0;
-    const usedPct = hasVal ? Math.max(0, Math.min(100, Math.round((100 - pct) * 10) / 10)) : 0;
+    const pct = hasVal ? roundPct(pctRaw!) : 0;
     const visual = hasVal && pct > 0 ? Math.max(pct, 5) : 0;
     const offset = circ * (1 - visual / 100);
     const statusCls = !hasVal ? "is-muted" : pct < 10 ? "is-crit" : pct < 25 ? "is-warn" : "";
@@ -4523,7 +4536,7 @@ function renderQuota(q: QuotaState): void {
     );
     wrap.classList.toggle("is-empty-crit", hasVal && pct === 0);
     const tip = hasVal
-      ? `${label}: ${fmtQuotaLeft(pct)} (${fmtQuotaUsed(usedPct)})`
+      ? `${label}: ${fmtQuotaLeft(pct)}`
       : `${label}: ${t(loc, "quotaMeasuring")}`;
     wrap.dataset.tooltip = tip;
     wrap.setAttribute("aria-label", tip);
@@ -4566,19 +4579,47 @@ function renderQuota(q: QuotaState): void {
           .join("")
       : `<div class="quota-label">${escapeHtml(t(loc, "quotaNoData"))}</div>`;
 
-  const weeklyLabel = loc === "vi" ? "Tuần" : loc === "ja" ? "週間" : "Weekly";
+  const weeklyLabel = t(loc, "quotaWeeklyLabel");
+  const formatDailyLimitDisplay = (): string => {
+    if (agy && (typeof agy.geminiFiveHourPct === "number" || typeof agy.geminiWeeklyPct === "number")) {
+      const parts: string[] = [];
+      if (typeof agy.geminiFiveHourPct === "number") {
+        parts.push(`5h: ${fmtQuotaLeft(agy.geminiFiveHourPct)}`);
+      }
+      if (typeof agy.geminiWeeklyPct === "number") {
+        parts.push(`${weeklyLabel}: ${fmtQuotaLeft(agy.geminiWeeklyPct)}`);
+      }
+      return `Gemini ${parts.join(" / ")}`;
+    }
+    const raw = q.dailyLimitLabel || "";
+    if (!raw || raw === "Pending refresh") return t(loc, "quotaPendingRefresh");
+    if (raw === "Vertex AI quota") {
+      return loc === "vi" ? "Hạn mức Vertex AI" : loc === "ja" ? "Vertex AI クォータ" : raw;
+    }
+    const perDayUnit = loc === "vi" ? "lần/ngày" : loc === "ja" ? "回/日" : "req/day";
+    const apiKeyTag = loc === "vi" ? "(khóa API)" : loc === "ja" ? "(API キー)" : "(API key)";
+    return raw
+      .replace(/(\d[\d,]*)/g, (m) => {
+        const n = Number(m.replace(/,/g, ""));
+        return Number.isFinite(n) ? formatNum(n) : m;
+      })
+      .replace(/req\/day/g, perDayUnit)
+      .replace(/\(API key\)/g, apiKeyTag);
+  };
+  const localizedDailyLimitLabel = formatDailyLimitDisplay();
+
   const agyQuotaCardHtml = agy
     ? `
     <div class="quota-card">
       <div class="quota-card-head">
-        <span class="quota-card-title">${loc === "vi" ? "Hạn mức Antigravity (agy)" : loc === "ja" ? "Antigravity (agy) クォータ" : "Antigravity (agy) Quota"}</span>
+        <span class="quota-card-title">${escapeHtml(t(loc, "quotaAgyCardTitle"))}</span>
         <span class="quota-pct-badge neutral">${escapeHtml(q.about.tier || "agy")}</span>
       </div>
       ${
         typeof agy.geminiFiveHourPct === "number"
           ? `<div class="model-bar-item">
               <div class="model-bar-head"><span>Gemini 5h</span><span>${fmtQuotaLeft(agy.geminiFiveHourPct)}</span></div>
-              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(agy.geminiFiveHourPct)}" data-bar-width="${agy.geminiFiveHourPct}%"></div></div>
+              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(roundPct(agy.geminiFiveHourPct))}" data-bar-width="${roundPct(agy.geminiFiveHourPct)}%"></div></div>
             </div>`
           : ""
       }
@@ -4586,7 +4627,7 @@ function renderQuota(q: QuotaState): void {
         typeof agy.geminiWeeklyPct === "number"
           ? `<div class="model-bar-item">
               <div class="model-bar-head"><span>Gemini ${weeklyLabel}</span><span>${fmtQuotaLeft(agy.geminiWeeklyPct)}</span></div>
-              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(agy.geminiWeeklyPct)}" data-bar-width="${agy.geminiWeeklyPct}%"></div></div>
+              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(roundPct(agy.geminiWeeklyPct))}" data-bar-width="${roundPct(agy.geminiWeeklyPct)}%"></div></div>
             </div>`
           : ""
       }
@@ -4594,7 +4635,7 @@ function renderQuota(q: QuotaState): void {
         typeof agy.claudeFiveHourPct === "number"
           ? `<div class="model-bar-item">
               <div class="model-bar-head"><span>Claude / GPT 5h</span><span>${fmtQuotaLeft(agy.claudeFiveHourPct)}</span></div>
-              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(agy.claudeFiveHourPct)}" data-bar-width="${agy.claudeFiveHourPct}%"></div></div>
+              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(roundPct(agy.claudeFiveHourPct))}" data-bar-width="${roundPct(agy.claudeFiveHourPct)}%"></div></div>
             </div>`
           : ""
       }
@@ -4602,7 +4643,7 @@ function renderQuota(q: QuotaState): void {
         typeof agy.claudeWeeklyPct === "number"
           ? `<div class="model-bar-item">
               <div class="model-bar-head"><span>Claude / GPT ${weeklyLabel}</span><span>${fmtQuotaLeft(agy.claudeWeeklyPct)}</span></div>
-              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(agy.claudeWeeklyPct)}" data-bar-width="${agy.claudeWeeklyPct}%"></div></div>
+              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(roundPct(agy.claudeWeeklyPct))}" data-bar-width="${roundPct(agy.claudeWeeklyPct)}%"></div></div>
             </div>`
           : ""
       }
@@ -4635,14 +4676,14 @@ function renderQuota(q: QuotaState): void {
     <div class="quota-card">
       <div class="quota-card-head">
         <span class="quota-card-title">${escapeHtml(t(loc, "quotaDailyTitle", { date: q.dailyDate }))}</span>
-        <span class="quota-pct-badge ${hasDailyLimit ? dailyLevel : "neutral"}">
-          ${hasDailyLimit ? `${dailyPct}%` : escapeHtml(t(loc, "quotaMeasuring"))}
+        <span class="quota-pct-badge ${hasDailyLimit ? dailyRemainingLevel : "neutral"}">
+          ${hasDailyLimit ? escapeHtml(fmtQuotaLeft(dailyRemainingPct)) : escapeHtml(t(loc, "quotaMeasuring"))}
         </span>
       </div>
       ${
         hasDailyLimit
           ? `<div class="progress-track">
-              <div class="progress-fill ${dailyLevel}" data-bar-width="${dailyPct}%"></div>
+              <div class="progress-fill ${dailyRemainingLevel}" data-bar-width="${dailyRemainingPct}%"></div>
             </div>`
           : ""
       }
@@ -4651,11 +4692,11 @@ function renderQuota(q: QuotaState): void {
         ${
           dailyRemaining !== null
             ? `<span>${escapeHtml(t(loc, "quotaRemainingEst"))} <strong>${formatNum(dailyRemaining)}${escapeHtml(t(loc, "quotaRequestsUnit"))}</strong></span>`
-            : `<span>${escapeHtml(t(loc, "quotaTierCap"))} <strong>${escapeHtml(q.dailyLimitLabel)}</strong></span>`
+            : `<span>${escapeHtml(t(loc, "quotaTierCap"))} <strong>${escapeHtml(localizedDailyLimitLabel)}</strong></span>`
         }
       </div>
       <div class="quota-subgrid">
-        <span>${escapeHtml(t(loc, "quotaPlanLimit"))} <strong>${escapeHtml(q.dailyLimitLabel)}</strong></span>
+        <span>${escapeHtml(t(loc, "quotaPlanLimit"))} <strong>${escapeHtml(localizedDailyLimitLabel)}</strong></span>
         <span>${escapeHtml(t(loc, "quotaDailyTokens"))} <strong>${formatNum(q.dailyTokens)}</strong></span>
       </div>
     </div>
@@ -4686,7 +4727,7 @@ function renderQuota(q: QuotaState): void {
           <span class="quota-meta-val" title="${escapeHtml(q.about.userEmail || "-")}">${escapeHtml(q.about.userEmail || "-")}</span>
         </div>
         <div class="quota-meta-cell">
-          <span class="quota-meta-label">Tier</span>
+          <span class="quota-meta-label">${escapeHtml(t(loc, "quotaTierLabel"))}</span>
           <span class="quota-meta-val" title="${escapeHtml(q.about.tier || "-")}">${escapeHtml(q.about.tier || "-")}</span>
         </div>
         <div class="quota-meta-cell">

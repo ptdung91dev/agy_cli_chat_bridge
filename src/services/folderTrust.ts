@@ -75,7 +75,7 @@ function readAgySettingsObject(homeDir: string): Record<string, unknown> {
   const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("antigravity-cli/settings.json の形式が不正です（オブジェクトではありません）。");
+    throw new Error("Invalid format in antigravity-cli/settings.json (expected an object).");
   }
   return parsed as Record<string, unknown>;
 }
@@ -93,7 +93,7 @@ export function readTrustedFolders(
     obj = readAgySettingsObject(homeDir);
   } catch (err) {
     throw new Error(
-      `antigravity-cli/settings.json の解析に失敗しました: ${err instanceof Error ? err.message : String(err)}`
+      `Failed to parse antigravity-cli/settings.json: ${err instanceof Error ? err.message : String(err)}`
     );
   }
 
@@ -225,11 +225,11 @@ export function saveFolderTrustDecision(
   const platform = options.platform ?? process.platform;
   const trimmed = (targetFolder || "").trim();
   if (!trimmed) {
-    throw new Error("信頼対象のフォルダパスが空です。");
+    throw new Error("Folder path to trust is empty.");
   }
   const normalizedKey = normalizeTrustPath(trimmed, platform);
   if (!normalizedKey) {
-    throw new Error("信頼対象のフォルダパスが無効です。");
+    throw new Error("Folder path to trust is invalid.");
   }
 
   const filePath = getAgySettingsPath(homeDir);
@@ -239,7 +239,7 @@ export function saveFolderTrustDecision(
       settingsObj = readAgySettingsObject(homeDir);
     } catch (err) {
       throw new Error(
-        `既存の antigravity-cli/settings.json が破損しているため更新できません: ${
+        `Cannot update antigravity-cli/settings.json because the existing file is corrupted: ${
           err instanceof Error ? err.message : String(err)
         }`
       );

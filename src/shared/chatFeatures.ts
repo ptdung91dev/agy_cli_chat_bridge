@@ -114,7 +114,7 @@ export function navigatePromptHistoryDown(
 export function buildQueuedPromptSummary(item: QueuedPromptItem): QueuedPromptSummary {
   const trimmed = item.text.trim();
   const preview =
-    trimmed || (item.images.length > 0 ? "[画像添付]" : "[添付ファイル]");
+    trimmed || (item.images.length > 0 ? "[Image attachment]" : "[Attachment]");
   return {
     id: item.id,
     text: item.text,

@@ -50,7 +50,7 @@ export function sanitizeSavedSessions(raw: unknown): {
 
 export function makeSessionTitle(rawPrompt: string): string {
   const trimmed = rawPrompt.trim();
-  if (!trimmed) return "[画像 / 添付ファイル]";
+  if (!trimmed) return "[Image / Attachment]";
   return trimmed.length > 48 ? `${trimmed.slice(0, 48)}...` : trimmed;
 }
 

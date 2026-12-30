@@ -273,8 +273,8 @@ export class QuotaTracker {
     const gw = this.state.agyQuota.geminiWeeklyPct;
     if (g5 !== undefined || gw !== undefined) {
       const parts: string[] = [];
-      if (g5 !== undefined) parts.push(`5h残: ${g5}%`);
-      if (gw !== undefined) parts.push(`週次残: ${gw}%`);
+      if (g5 !== undefined) parts.push(`5h: ${g5}% left`);
+      if (gw !== undefined) parts.push(`Weekly: ${gw}% left`);
       this.state.dailyLimitLabel = `Gemini ${parts.join(" / ")}`;
     }
     return this.getState();

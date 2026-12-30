@@ -205,7 +205,7 @@ export async function readLocalFileAttachment(
   } catch {
     return {
       kind: "error",
-      message: `ファイル '${fileName}' を読み取れませんでした。`,
+      message: `Unable to read file '${fileName}'.`,
     };
   }
 
@@ -215,7 +215,7 @@ export async function readLocalFileAttachment(
   if (!stat.isFile()) {
     return {
       kind: "error",
-      message: `'${fileName}' は通常ファイルではないため直接添付できません。`,
+      message: `'${fileName}' is not a regular file and cannot be attached directly.`,
     };
   }
   if (skipFileIfBasenameIn?.has(fileName.toLowerCase())) {
@@ -238,14 +238,14 @@ export async function readLocalFileAttachment(
       const limitMb = Math.round((maxImageBytes / (1024 * 1024)) * 10) / 10;
       return {
         kind: "error",
-        message: `画像 '${fileName}' は上限 (${limitMb}MB) を超えています。`,
+        message: `Image '${fileName}' exceeds the size limit (${limitMb}MB).`,
       };
     }
     const buf = await readBufferSafely();
     if (!buf) {
       return {
         kind: "error",
-        message: `画像 '${fileName}' を読み取れませんでした（アクセス権限または他プロセスによるロックを確認してください）。`,
+        message: `Unable to read image '${fileName}' (check permissions or file lock).`,
       };
     }
     return {
@@ -264,14 +264,14 @@ export async function readLocalFileAttachment(
     if (stat.size > MAX_EMBEDDED_PDF_BYTES) {
       return {
         kind: "error",
-        message: `PDF '${fileName}' は上限 (15MB) を超えているため直接添付できません。`,
+        message: `PDF '${fileName}' exceeds the size limit (15MB) and cannot be attached directly.`,
       };
     }
     const buf = await readBufferSafely();
     if (!buf) {
       return {
         kind: "error",
-        message: `PDF '${fileName}' を読み取れませんでした（他アプリで開かれている可能性があります）。`,
+        message: `Unable to read PDF '${fileName}' (it may be open in another app).`,
       };
     }
     return {
@@ -293,20 +293,20 @@ export async function readLocalFileAttachment(
     if (stat.size > MAX_EMBEDDED_TEXT_BYTES) {
       return {
         kind: "error",
-        message: `テキストファイル '${fileName}' は上限 (1MB) を超えているため直接添付できません。`,
+        message: `Text file '${fileName}' exceeds the size limit (1MB) and cannot be attached directly.`,
       };
     }
     const buf = await readBufferSafely();
     if (!buf) {
       return {
         kind: "error",
-        message: `ファイル '${fileName}' を読み取れませんでした（アクセス権限またはロックを確認してください）。`,
+        message: `Unable to read file '${fileName}' (check permissions or file lock).`,
       };
     }
     if (hasBinaryNullBytes(buf)) {
       return {
         kind: "error",
-        message: `ファイル '${fileName}' はバイナリ形式のため直接添付（画像・PDF・テキスト）に対応していません。`,
+        message: `File '${fileName}' is binary and cannot be attached directly (only images, PDFs, and text are supported).`,
       };
     }
     return {
@@ -326,6 +326,6 @@ export async function readLocalFileAttachment(
 
   return {
     kind: "error",
-    message: `ファイル '${fileName}' は直接添付（画像・PDF・テキスト）に対応していない形式です。`,
+    message: `File '${fileName}' is not a supported format for direct attachment (images, PDFs, and text only).`,
   };
 }
