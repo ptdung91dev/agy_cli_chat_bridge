@@ -1012,5 +1012,32 @@ describe("Harness inline chat integration & live events", () => {
 
     const failedReaderNode = { ...acceptorNode, status: "failed", tools: [{ key: "rf2", name: "read_file", target: "missing.ts", status: "error" }] };
     assert.equal(getNodeErrorInfo(fakeRun, failedReaderNode).errorCount, 1);
+
+    // Long verify outputSummary (>320 chars) is preserved up to 1200 chars for full copy/inspection
+    const longOut = "ERR_START " + "x".repeat(500) + " ERR_MID " + "y".repeat(200) + " ERR_END";
+    const longRun = {
+      ...fakeRun,
+      evidence: [{ acId: "AC-LONG", requirementId: "R1", how: "command", passed: false, exitCode: 1, outputSummary: longOut, checkedAt: "" }],
+    };
+    const longInfo = getNodeErrorInfo(longRun, { ...verifyNode, errorDetails: [] });
+    assert.equal(longInfo.errorCount, 1);
+    assert.ok(longInfo.errorDetails[0].includes("ERR_MID"));
+    assert.ok(longInfo.errorDetails[0].includes("ERR_END"));
+
+    // Inspector UI: single scroll container, copy button, resize handle, and amber recovered badge
+    const hpSrc = fs.readFileSync(path.resolve("webview/harnessPanel.ts"), "utf8");
+    const cssSrc = fs.readFileSync(path.resolve("webview/styles.css"), "utf8");
+    assert.match(hpSrc, /data-h-copy-errors/);
+    assert.match(hpSrc, /data-h-insp-resize/);
+    assert.match(hpSrc, /h-node-err-badge is-recovered/);
+    assert.doesNotMatch(hpSrc, /style="height:/);
+    assert.match(cssSrc, /\.h-node-err-badge\.is-recovered/);
+    assert.match(cssSrc, /\.h-insp-resizer/);
+    assert.match(cssSrc, /\.h-insp-copy-btn/);
+    const errListBlock = cssSrc.match(/\.h-insp-err-list\s*\{([^}]*)\}/)?.[1] || "";
+    assert.doesNotMatch(errListBlock, /overflow-y\s*:\s*auto/);
+    assert.doesNotMatch(errListBlock, /max-height\s*:/);
+    const ioValBlock = cssSrc.match(/\.h-io-val\s*\{([^}]*)\}/)?.[1] || "";
+    assert.doesNotMatch(ioValBlock, /-webkit-line-clamp/);
   });
 });

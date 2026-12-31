@@ -728,6 +728,52 @@ export function splitShellCheckCommands(
   return parts;
 }
 
+function tryApplyShellDirChange(
+  part: string,
+  currentCwd: string,
+  cwdStack: string[]
+): { handled: true; nextCwd: string } | { handled: false } {
+  const trimmed = part.trim();
+  if (!trimmed) return { handled: false };
+
+  if (/^(?:pop-location|popd)\s*$/i.test(trimmed)) {
+    const popped = cwdStack.pop();
+    if (!popped) return { handled: false };
+    return { handled: true, nextCwd: popped };
+  }
+
+  const pushMatch = trimmed.match(/^(?:push-location|pushd)\s+(?:(?:-literalpath|-path)\s+)*(.+)$/i);
+  const cdMatch = pushMatch
+    ? null
+    : trimmed.match(/^(?:cd|chdir|set-location|sl)\s+(?:(?:-literalpath|-path|\/d)\s+)*(.+)$/i);
+  const match = pushMatch || cdMatch;
+  if (!match) return { handled: false };
+
+  let rawTarget = match[1].trim();
+  if (!rawTarget || /[|&><`$\r\n;]/.test(rawTarget)) {
+    return { handled: false };
+  }
+  if (rawTarget.startsWith("'") && rawTarget.endsWith("'") && rawTarget.length >= 2) {
+    rawTarget = rawTarget.slice(1, -1).replace(/''/g, "'");
+  } else if (rawTarget.startsWith('"') && rawTarget.endsWith('"') && rawTarget.length >= 2) {
+    rawTarget = rawTarget.slice(1, -1);
+  }
+  if (!rawTarget) return { handled: false };
+
+  const nextDir = path.resolve(currentCwd, rawTarget);
+  try {
+    if (!fs.existsSync(nextDir) || !fs.statSync(nextDir).isDirectory()) {
+      return { handled: false };
+    }
+  } catch {
+    return { handled: false };
+  }
+  if (pushMatch) {
+    cwdStack.push(currentCwd);
+  }
+  return { handled: true, nextCwd: nextDir };
+}
+
 export async function runShellCheck(
   command: string,
   cwd: string,
@@ -752,11 +798,18 @@ export async function runShellCheck(
   }
 
   const outputs: string[] = [];
+  let currentCwd = cwd;
+  const cwdStack: string[] = [];
   for (const part of parts) {
     if (hooks?.isCancelled?.()) {
       return { exitCode: 130, output: outputs.join("\n").slice(-2000) || "Cancelled by user." };
     }
-    const res = await runSingleShellCommand(part, cwd, timeoutMs, hooks);
+    const dirChange = tryApplyShellDirChange(part, currentCwd, cwdStack);
+    if (dirChange.handled) {
+      currentCwd = dirChange.nextCwd;
+      continue;
+    }
+    const res = await runSingleShellCommand(part, currentCwd, timeoutMs, hooks);
     if (res.output) outputs.push(res.output);
     if (res.exitCode !== 0) {
       return { exitCode: res.exitCode, output: outputs.join("\n").slice(-2000) };
@@ -1415,9 +1468,10 @@ export class DagScheduler {
             const rel = cleaned.toLowerCase().startsWith(this.options.workspaceRoot.replace(/\\/g, "/").toLowerCase())
               ? cleaned.slice(this.options.workspaceRoot.length).replace(/^\/+/, "")
               : cleaned;
-            targetLabel = rel.slice(0, 90);
+            targetLabel = rel.slice(0, 600);
           }
           const summary = targetLabel ? `${toolName}: ${targetLabel}` : toolName;
+          const shortSummary = summary.slice(0, 120);
           const statusKey = `${stepIdx}:${stepState}`;
           if (lastLoggedStep.get(taskId) === statusKey) return;
           lastLoggedStep.set(taskId, statusKey);
@@ -1430,10 +1484,10 @@ export class DagScheduler {
 
           if (agent) {
             agent.currentActivity = mappedStatus === "active"
-              ? summary
+              ? shortSummary
               : mappedStatus === "done" && durSec !== undefined
-              ? `${summary} (${durSec}s)`
-              : summary;
+              ? `${shortSummary} (${durSec}s)`
+              : shortSummary;
             const existing = agent.tools.find((t) => t.key === stepIdx);
             if (existing) {
               existing.status = mappedStatus;
@@ -2854,6 +2908,7 @@ export class DagScheduler {
             `\nRules: Do NOT modify source files. Only inspect real files in workspace and output the exact Spec JSON.`,
             `Auto-pick the best-fitting design/UI/tech option for this project and keep openQuestions EMPTY unless blocked by missing secrets/credentials or direct contradiction. Keep acceptance check commands short and Windows PowerShell 5.1-safe (use ';' instead of '&&' or '||').`,
             `For workspace paths containing brackets like '[id]' or '[slug]', ALWAYS use PowerShell '-LiteralPath' (e.g. 'Test-Path -LiteralPath ...', 'Get-Content -LiteralPath ...') or Node fs so PowerShell does not parse '[...]' as a wildcard.`,
+            `For monorepo/subfolder projects where package.json lives in a subdirectory (e.g. 'CPacker/package.json'), prefer 'npm --prefix <subdir> ...' or prefix commands with 'Set-Location <subdir>; ...' so tests/builds never run from the wrong root.`,
             `Every 'command' AC MUST prefer real behavioral/compiler/test checks ('tsc --noEmit', 'npm test', 'node --test', importing helpers via 'node -e' to assert return values). On PowerShell, prefer single-quoted node -e '...' (avoid double-escaped new RegExp backslashes inside node -e "..."). NEVER write brittle mega-regexes (>4 -match/-notmatch clauses on Get-Content), NEVER hardcode long localized UI copy or arbitrary CSS classes ('36px', '640px'), NEVER forbid reusing shared constants/helpers across modules (anti-DRY), and print which specific invariant failed if multiple checks are needed.`,
             `NEVER use raw 'git status' checks as acceptance criteria (the user may already have unrelated dirty files in the working tree); verify only files created or modified by this run.`,
             `SELF-ASSESS COMPLEXITY in 'complexity' based on the real files you inspected (NOT prompt length):`,
@@ -3087,11 +3142,11 @@ export class DagScheduler {
         const isWarmSkepticRetry = Boolean(specReviewerConvId && round > 1);
         const skepticPromptBase = isWarmSkepticRetry
           ? specRefText.length > 12000
-            ? `Round ${round} delta re-check of updated Spec JSON. Read '${specFilePath}' via read_file. Focus ONLY on whether prior blocker/major findings are resolved and check any newly modified parts.`
-            : `Round ${round} delta re-check of updated Spec JSON. Focus ONLY on whether prior blocker/major findings are resolved and check any newly modified lines.\n\nUPDATED SPEC:\n${specRefText}`
+            ? `Round ${round} delta re-check of updated Spec JSON. Read '${specFilePath}' via read_file. Focus ONLY on whether prior blocker/major findings are resolved and check any newly modified parts. Do NOT use shell output redirection ('>'/'>>') or write temp files to $env:TEMP; run 'git diff -- <file>' or 'read_file' directly.`
+            : `Round ${round} delta re-check of updated Spec JSON. Focus ONLY on whether prior blocker/major findings are resolved and check any newly modified lines. Do NOT use shell output redirection ('>'/'>>') or write temp files to $env:TEMP; run 'git diff -- <file>' or 'read_file' directly.\n\nUPDATED SPEC:\n${specRefText}`
           : specRefText.length > 12000
-            ? `Act as independent Tech Reviewer. Read '${specFilePath}' via read_file and find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable/brittle ACs (flag brittle Get-Content mega-regexes >4 clauses, hardcoded long UI copy, or anti-DRY literal checks as major) with concrete evidence.`
-            : `Act as independent Tech Reviewer. Find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable/brittle ACs (flag brittle Get-Content mega-regexes >4 clauses, hardcoded long UI copy, or anti-DRY literal checks as major) with concrete evidence.\n\nSPEC:\n${specRefText}`;
+            ? `Act as independent Tech Reviewer. Read '${specFilePath}' via read_file and find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable/brittle ACs (flag brittle Get-Content mega-regexes >4 clauses, hardcoded long UI copy, or anti-DRY literal checks as major) with concrete evidence. Do NOT use shell output redirection ('>'/'>>') or write temp files to $env:TEMP; run 'git diff -- <file>' or 'read_file' directly.`
+            : `Act as independent Tech Reviewer. Find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable/brittle ACs (flag brittle Get-Content mega-regexes >4 clauses, hardcoded long UI copy, or anti-DRY literal checks as major) with concrete evidence. Do NOT use shell output redirection ('>'/'>>') or write temp files to $env:TEMP; run 'git diff -- <file>' or 'read_file' directly.\n\nSPEC:\n${specRefText}`;
         const skepticPrompt = attachmentsBlock
           ? `${skepticPromptBase}\n\n${attachmentsBlock}`
           : skepticPromptBase;
@@ -4059,7 +4114,7 @@ export class DagScheduler {
       verifyNode.tools.push({
         key: `verify-${acId}-${verifyNode.tools.length}`,
         name: acId,
-        target: target.slice(0, 80),
+        target: target.slice(0, 600),
         status: passed ? "done" : "error",
       });
       if (verifyNode.tools.length > 100) {
@@ -4317,6 +4372,7 @@ export class DagScheduler {
         `When UI or user-facing text is modified, flag stereotypical AI traits as 'major': em-dashes ('—'/'―') in copy/UI text, colored border-left accent stripes on cards, gratuitous purple/neon gradients, glowing shadows, overly rounded bubble cards, or excessive box-inside-box nesting.`,
         `If workspace code cleanly implements a requirement (e.g. reuses shared constants/helpers cleanly) and a failed machine AC in Evidence is strictly a false-positive brittle grep/literal check rather than a real defect, record it in 'falsePositiveAcs' with exact targetFile & verificationEvidence instead of asking the fixer to degrade code quality.`,
         `Return ONLY real blocker/major/minor findings with concrete file evidence.`,
+        `Do NOT use shell output redirection ('>'/'>>') or write temp files to $env:TEMP; run 'git diff -- <file>' or 'read_file' directly so HARNESS_GUARD does not block.`,
       ].filter(Boolean).join("\n");
 
       const revId = `review-r${round}`;
@@ -4836,6 +4892,7 @@ export class DagScheduler {
         ? `Machine evidence file (read with read_file): ${evidenceSummaryPath}`
         : `Machine evidence: ${evidenceText}`,
       `Individual AC logs are stored under .agy-run/${state.runId}/evidence/<acId>.log (extension is .log, not .txt).`,
+      `Do NOT use shell output redirection ('>'/'>>') or write temp files to $env:TEMP; run 'git diff -- <file>' or 'read_file' directly so HARNESS_GUARD does not block.`,
       `Touched files: ${state.touchedFiles.join(", ")}`,
     ].join("\n");
 

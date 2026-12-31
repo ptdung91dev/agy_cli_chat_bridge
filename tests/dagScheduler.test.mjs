@@ -2210,4 +2210,45 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  it("preserves cwd across cd, Set-Location, Push-Location, and Pop-Location in runShellCheck", async () => {
+    const { runShellCheck } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-shell-cwd-"));
+    const subDir = path.join(root, "CPacker");
+    fs.mkdirSync(subDir, { recursive: true });
+    try {
+      const cdRes = await runShellCheck(
+        `cd CPacker; node -e "console.log('CWD=' + process.cwd())"`,
+        root,
+        15000
+      );
+      assert.equal(cdRes.exitCode, 0, cdRes.output);
+      assert.match(cdRes.output.toLowerCase(), new RegExp(subDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").toLowerCase()));
+
+      const setLocRes = await runShellCheck(
+        `Set-Location -LiteralPath 'CPacker'; node -e "console.log('CWD=' + process.cwd())"`,
+        root,
+        15000
+      );
+      assert.equal(setLocRes.exitCode, 0, setLocRes.output);
+      assert.match(setLocRes.output.toLowerCase(), new RegExp(subDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").toLowerCase()));
+
+      const pushPopRes = await runShellCheck(
+        `Push-Location CPacker; node -e "console.log('IN=' + process.cwd())"; Pop-Location; node -e "console.log('OUT=' + process.cwd())"`,
+        root,
+        15000
+      );
+      assert.equal(pushPopRes.exitCode, 0, pushPopRes.output);
+      const lines = pushPopRes.output.split(/\r?\n/);
+      const inLine = lines.find((l) => l.includes("IN=")) || "";
+      const outLine = lines.find((l) => l.includes("OUT=")) || "";
+      assert.ok(inLine.toLowerCase().includes("cpacker"), pushPopRes.output);
+      assert.ok(!outLine.toLowerCase().includes("cpacker"), pushPopRes.output);
+
+      const badDirRes = await runShellCheck(`cd nonexistent_dir_xyz; echo ok`, root, 15000);
+      assert.notEqual(badDirRes.exitCode, 0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

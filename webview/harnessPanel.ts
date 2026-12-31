@@ -250,7 +250,7 @@ export function getNodeErrorInfo(
     const failedEvidence = evidenceList.filter((ev) => !ev.passed);
     if (evidenceList.length > 0) {
       for (const ev of failedEvidence) {
-        const snippet = (ev.outputSummary || "").trim().slice(0, 320);
+        const snippet = (ev.outputSummary || "").trim().slice(0, 1200);
         pushUnique(`[${ev.acId}] (exit=${ev.exitCode ?? 1})${snippet ? `: ${snippet}` : ""}`);
       }
       // Preserve non-summary scheduler error details only when they aren't duplicates of an existing [acId] entry
@@ -511,6 +511,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
   let inspTab: "io" | "errors" | "tools" = "io";
   let inspUserPickedTab = false;
   let inspBodyCollapsed = false;
+  let inspBodyHeight = 148;
+  let inspResizingJustFinished = false;
   let elapsedTimerId: number | null = null;
   let resizeObs: ResizeObserver | null = null;
   let lastRunIdRendered: string | null = null;
@@ -525,6 +527,10 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
   // Close node inspector when clicking blank space outside node boxes within the Team AI view
   deps.timeline.addEventListener("click", (ev) => {
     if (!forceShowWhenIdle || !latest?.activeRun || subView !== "graph" || !selectedNodeId) {
+      return;
+    }
+    if (inspResizingJustFinished) {
+      inspResizingJustFinished = false;
       return;
     }
     const target = ev.target as HTMLElement | null;
@@ -1202,6 +1208,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         : `${errInfo.errorCount} error(s)/issue(s) (click for details)`;
     const errBadgeHtml =
       errInfo.isRecovered && errInfo.errorCount > 0
+        ? `<span class="h-node-err-badge is-recovered" title="${escapeHtml(errBadgeTitle)}">${errInfo.errorCount}</span>`
+        : errInfo.errorCount > 0
         ? `<span class="h-node-err-badge" title="${escapeHtml(errBadgeTitle)}">${errInfo.errorCount}</span>`
         : "";
 
@@ -1376,10 +1384,28 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           )}</span>`
         : "";
 
+    const copyErrLabel = locale === "ja" ? "コピー" : "Copy";
+    const copyErrTitle =
+      locale === "vi"
+        ? "Sao chép toàn bộ nội dung lỗi"
+        : locale === "ja"
+        ? "エラー内容をすべてコピー"
+        : "Copy all error details";
+    const resizeTitle =
+      locale === "vi"
+        ? "Kéo để chỉnh chiều cao khung chi tiết"
+        : locale === "ja"
+        ? "ドラッグして詳細パネルの高さを調整"
+        : "Drag to resize inspector height";
+
     const tabBodyHtml =
       activeTab === "errors" && hasErrors && selErrInfo
         ? `<div class="h-insp-errors${selErrInfo.isRecovered ? " is-recovered" : ""}">
-            <div class="h-insp-err-head"><span>${escapeHtml(errHeading)}</span>${recoveredTag}</div>
+            <div class="h-insp-err-head">
+              <span>${escapeHtml(errHeading)}</span>
+              ${recoveredTag}
+              <button type="button" class="h-insp-btn h-insp-copy-btn" data-h-copy-errors title="${escapeHtml(copyErrTitle)}">${escapeHtml(copyErrLabel)}</button>
+            </div>
             <div class="h-insp-err-list">
               ${selErrInfo.errorDetails.map((line) => `<div class="h-insp-err-item">• ${escapeHtml(line)}</div>`).join("")}
             </div>
@@ -1399,6 +1425,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
 
     return `
       <div class="h-inspector${inspBodyCollapsed ? " is-collapsed" : ""}">
+        ${inspBodyCollapsed ? "" : `<div class="h-insp-resizer" data-h-insp-resize title="${escapeHtml(resizeTitle)}"></div>`}
         <div class="h-insp-head">
           <span class="h-insp-title">${escapeHtml(title)}</span>
           <span class="h-insp-meta" title="${escapeHtml(metaParts.join(" · "))}">${escapeHtml(metaParts.join(" · "))}</span>
@@ -1873,6 +1900,12 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       ${bodyHtml}
     `;
 
+    // Always apply dynamic inspector height via CSSStyleDeclaration (strict CSP forbids inline style="" attributes)
+    const renderedInspBodyEl = host.querySelector<HTMLElement>(".h-insp-body");
+    if (renderedInspBodyEl) {
+      renderedInspBodyEl.style.height = `${inspBodyHeight}px`;
+    }
+
     // Bind all events (strict CSP, zero inline handlers)
     if (!isNewRun) {
       const nextDiagramEl = host.querySelector<HTMLElement>(".h-diagram-scroll");
@@ -1883,8 +1916,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           ? nextConsoleEl.scrollHeight
           : prevConsoleScrollTop;
       }
-      const nextInspBodyEl = host.querySelector<HTMLElement>(".h-insp-body");
-      if (nextInspBodyEl) nextInspBodyEl.scrollTop = prevInspBodyScrollTop;
+      if (renderedInspBodyEl) renderedInspBodyEl.scrollTop = prevInspBodyScrollTop;
       deps.timeline.scrollTop = prevTimelineScrollTop;
     } else {
       inspUserPickedTab = false;
@@ -1914,6 +1946,65 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     host.querySelector<HTMLButtonElement>("[data-h-insp-collapse]")?.addEventListener("click", () => {
       inspBodyCollapsed = !inspBodyCollapsed;
       render();
+    });
+    host.querySelector<HTMLButtonElement>("[data-h-copy-errors]")?.addEventListener("click", (ev) => {
+      const btn = ev.currentTarget as HTMLButtonElement;
+      const errItems = Array.from(host.querySelectorAll<HTMLElement>(".h-insp-err-item"));
+      const text = errItems.map((el) => (el.textContent || "").replace(/^•\s*/, "")).join("\n");
+      if (!text) return;
+      const applyCopiedState = () => {
+        const curLocale = deps.getLocale();
+        const resetLabel = curLocale === "ja" ? "コピー" : "Copy";
+        btn.textContent = curLocale === "vi" ? "Đã copy" : curLocale === "ja" ? "コピー済" : "Copied";
+        window.setTimeout(() => {
+          if (btn.isConnected) btn.textContent = resetLabel;
+        }, 1200);
+      };
+      const fallbackCopy = (value: string) => {
+        const ta = document.createElement("textarea");
+        ta.value = value;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand("copy");
+          applyCopiedState();
+        } finally {
+          ta.remove();
+        }
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(text).then(applyCopiedState).catch(() => fallbackCopy(text));
+      } else {
+        fallbackCopy(text);
+      }
+    });
+    host.querySelector<HTMLElement>("[data-h-insp-resize]")?.addEventListener("mousedown", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const startY = ev.clientY;
+      const startH = inspBodyHeight;
+      let moved = false;
+      const onMove = (moveEv: MouseEvent) => {
+        moved = true;
+        const nextH = Math.max(96, Math.min(380, startH + (startY - moveEv.clientY)));
+        inspBodyHeight = nextH;
+        const liveBodyEl = host.querySelector<HTMLElement>(".h-insp-body");
+        if (liveBodyEl) liveBodyEl.style.height = `${nextH}px`;
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        if (moved) {
+          inspResizingJustFinished = true;
+          window.setTimeout(() => {
+            inspResizingJustFinished = false;
+          }, 0);
+        }
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
     });
     host.querySelectorAll<HTMLButtonElement>("[data-h-insp-tab]").forEach((b) =>
       b.addEventListener("click", () => {
