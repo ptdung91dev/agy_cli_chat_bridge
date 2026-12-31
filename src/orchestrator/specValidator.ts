@@ -486,6 +486,16 @@ export function validateSpec(spec: RunSpec, workspaceRoot: string): SpecValidati
             message: `AC '${ac.id}' uses raw 'git status', which fails on pre-existing user changes; verify only files created or modified by this run.`,
             path: ac.check,
           });
+        } else if (
+          ac.how === "command" &&
+          /\bGet-Content\b/i.test(ac.check) &&
+          (ac.check.match(/-(?:not)?match\b/gi) || []).length > 4
+        ) {
+          issues.push({
+            code: "BRITTLE_MEGA_REGEX_AC",
+            message: `AC '${ac.id}' bundles too many source-grep regex assertions (>4 -match/-notmatch on Get-Content) into one command. Split into concise behavioral/compiler checks or focused invariants without brittle UI copy or anti-DRY literal requirements.`,
+            path: ac.check,
+          });
         }
       }
     }

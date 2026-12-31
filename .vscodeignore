@@ -12,6 +12,7 @@ demo/**
 package-lock.json
 tsconfig.json
 esbuild.mjs
+RESEARCH.md
 .agents/skills/stack-*/**
 **/*.map
 *.vsix

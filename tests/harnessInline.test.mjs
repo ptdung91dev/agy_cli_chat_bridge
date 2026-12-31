@@ -912,4 +912,73 @@ describe("Harness inline chat integration & live events", () => {
     assert.match(cssSrc, /\.h-node-box\.is-master\.is-square\s+\.h-node-cmd\.h-lead-cmd\s*\{[^}]*white-space:\s*normal;/);
     assert.match(hpSrc, /node\.id\s*===\s*"triage"/);
   });
+
+  it("getNodeErrorInfo deduplicates verify errors against failed tools, ignores summary text, and keeps recovered=false while G7_REVIEW still has failed evidence", async () => {
+    const { getNodeErrorInfo } = await loadBundledModule("webview/harnessPanel.ts");
+    const verifyNode = {
+      id: "verify",
+      role: "tester",
+      title: "Acceptance Checks",
+      waveIndex: 80,
+      status: "failed",
+      dependsOn: [],
+      ownedPaths: ["read-only"],
+      tokens: 0,
+      errorCount: 16,
+      errorDetails: [
+        "[R2-A1] (exit=1): MISSING_NAV_OR_VIEWS",
+        "[R3-A1] (exit=1): URL_SYNC_MISSING=",
+        "Đạt 16/24",
+      ],
+      tools: [
+        { key: "t1", name: "R3-A1", target: "$u = Get-Content ...", status: "error" },
+        { key: "t2", name: "R4-A2", target: "$t = Get-Content ...", status: "error" },
+      ],
+    };
+    const fakeRun = {
+      runId: "run-verify-dedup",
+      workspaceRoot: "c:/tmp/ws",
+      originalRequest: "test",
+      flowTier: "large",
+      stage: "G7_REVIEW",
+      agents: [
+        verifyNode,
+        {
+          id: "review-r1",
+          role: "code_reviewer",
+          title: "Review",
+          waveIndex: 100,
+          status: "running",
+          dependsOn: [],
+          ownedPaths: [],
+          tokens: 0,
+          tools: [],
+        },
+      ],
+      milestones: [],
+      tasks: [],
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      specRound: 1,
+      evidence: [
+        { acId: "R2-A1", requirementId: "R2", how: "command", passed: false, exitCode: 1, outputSummary: "MISSING_NAV_OR_VIEWS", checkedAt: "" },
+        { acId: "R3-A1", requirementId: "R3", how: "command", passed: false, exitCode: 1, outputSummary: "URL_SYNC_MISSING=", checkedAt: "" },
+      ],
+      escalations: [],
+      touchedFiles: [],
+      usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    const duringReview = getNodeErrorInfo(fakeRun, verifyNode);
+    assert.equal(duringReview.errorCount, 2);
+    assert.equal(duringReview.errorDetails.length, 2);
+    assert.equal(duringReview.isRecovered, false);
+    assert.doesNotMatch(duringReview.errorDetails.join("\n"), /Đạt 16\/24|\$u = Get-Content/);
+
+    fakeRun.stage = "COMPLETED";
+    const afterComplete = getNodeErrorInfo(fakeRun, verifyNode);
+    assert.equal(afterComplete.isRecovered, true);
+  });
 });

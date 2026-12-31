@@ -1873,4 +1873,106 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  it("preserves UTF-8 Vietnamese text in PowerShell runShellCheck, keeps verify summary out of errorDetails, and handles falsePositiveAcs in review", async () => {
+    const { DagScheduler, runShellCheck } = await loadBundledModule(
+      "src/orchestrator/dagScheduler.ts"
+    );
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-verify-utf8-"));
+    try {
+      // 1) UTF-8 Vietnamese matching without BOM on Windows PowerShell + exit code fidelity
+      const uiFile = path.join(ws, "ui_vi.tsx");
+      fs.writeFileSync(uiFile, "export const NAV = ['Thiết kế & Thử nghiệm', 'Mở So sánh', 'Reset tất cả'];\n", "utf8");
+      const viCmd = `$s = Get-Content -LiteralPath 'ui_vi.tsx' -Raw; if ($s -notmatch 'Thiết kế\\s*&\\s*Thử nghiệm' -or $s -notmatch 'Reset tất cả') { Write-Output 'MOJIBAKE_OR_MISSING'; exit 1 }; Write-Output 'VI_UTF8_OK'`;
+      const viRes = await runShellCheck(viCmd, ws, 20_000);
+      assert.equal(viRes.exitCode, 0, `Expected UTF-8 Vietnamese check pass, got: ${viRes.output}`);
+      assert.match(viRes.output, /VI_UTF8_OK/);
+
+      const failRes = await runShellCheck(`node -e "process.exit(2)"`, ws, 20_000);
+      assert.equal(failRes.exitCode, 2);
+
+      // 2) runAcceptanceChecks resets verify errors per round & never records summary ("1/2 passed") as an error
+      const sched = new DagScheduler({ workspaceRoot: ws });
+      const stVerify = makeBaseRunState(ws, "run-verify-clean");
+      fs.mkdirSync(sched.getRunDir(stVerify.runId), { recursive: true });
+      stVerify.spec = {
+        runId: stVerify.runId,
+        version: 1,
+        originalRequest: "test verify",
+        interpretation: "test verify",
+        goals: ["g"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [
+          {
+            id: "R1",
+            text: "r1",
+            priority: "must",
+            changeLocations: [{ path: "ui_vi.tsx", kind: "modify" }],
+            acceptance: [
+              { id: "R1-A1", how: "command", check: "Test-Path -LiteralPath 'ui_vi.tsx'", expect: "exists" },
+              { id: "R1-A2", how: "command", check: "Test-Path -LiteralPath 'missing_file.tsx'", expect: "exists" },
+            ],
+          },
+        ],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+      };
+      await sched.runAcceptanceChecks(stVerify);
+      const verifyNode = stVerify.agents.find((a) => a.id === "verify");
+      assert.equal(verifyNode.status, "failed");
+      assert.equal(verifyNode.errorDetails.length, 1);
+      assert.match(verifyNode.errorDetails[0], /^\[R1-A2\]/);
+      assert.doesNotMatch(verifyNode.errorDetails.join("\n"), /passed|Đạt|合格/);
+      assert.match(verifyNode.resultSummary, /1\/2/);
+
+      // Running verify again after fixing missing_file.tsx must clear prior verify errors cleanly
+      fs.writeFileSync(path.join(ws, "missing_file.tsx"), "export {};\n", "utf8");
+      await sched.runAcceptanceChecks(stVerify);
+      assert.equal(verifyNode.status, "completed");
+      assert.deepEqual(verifyNode.errorDetails, []);
+      assert.equal(verifyNode.errorCount, 0);
+
+      // 3) runReviewStage resolves verified falsePositiveAcs without spawning fix-r1
+      let fixCalled = false;
+      sched.runner.run = async (opts) => {
+        if (String(opts.taskId || "").startsWith("fix-")) fixCalled = true;
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 15 },
+          structuredOutput: {
+            findings: [],
+            falsePositiveAcs: [
+              {
+                acId: "R5-A1",
+                targetFile: "ui_vi.tsx",
+                reason: "Code imports shared constants cleanly instead of duplicating literals.",
+                verificationEvidence: "ui_vi.tsx exports NAV with all required labels.",
+              },
+            ],
+          },
+        };
+      };
+      const revState = makeBaseRunState(ws, "run-fp-review");
+      fs.mkdirSync(sched.getRunDir(revState.runId), { recursive: true });
+      revState.stage = "G7_REVIEW";
+      revState.reviewRound = 0;
+      revState.maxReviewRounds = 2;
+      revState.touchedFiles = ["ui_vi.tsx"];
+      revState.spec = stVerify.spec;
+      revState.evidence = [
+        { acId: "R5-A1", requirementId: "R1", how: "command", passed: false, exitCode: 1, outputSummary: "FACTOR_BAR_INCOMPLETE", checkedAt: new Date().toISOString() },
+      ];
+      const converged = await sched.runReviewStage(revState, "worker-m", "rev-m");
+      assert.equal(converged, true);
+      assert.equal(fixCalled, false);
+      assert.equal(revState.evidence[0].passed, true);
+      assert.match(revState.evidence[0].outputSummary, /VERIFIED_EQUIVALENT_BY_REVIEW/);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
 });

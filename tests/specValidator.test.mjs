@@ -434,6 +434,31 @@ describe("specValidator & DAG scheduling", () => {
         wsGit
       );
       assert.ok(gitAcIssues.some((i) => i.code === "BRITTLE_GIT_STATUS_AC"));
+
+      const megaRegexIssues = validateSpec(
+        {
+          ...smallSpec,
+          requirements: [
+            {
+              id: "R1",
+              text: "Settings UI",
+              priority: "must",
+              changeLocations: [{ path: "a.ts", kind: "modify" }],
+              acceptance: [
+                {
+                  id: "R1-A1",
+                  how: "command",
+                  check:
+                    "$s = Get-Content -LiteralPath 'a.ts' -Raw; if ($s -notmatch 'A' -or $s -notmatch 'B' -or $s -notmatch 'C' -or $s -notmatch 'D' -or $s -notmatch 'E') { exit 1 }",
+                  expect: "exit 0",
+                },
+              ],
+            },
+          ],
+        },
+        wsGit
+      );
+      assert.ok(megaRegexIssues.some((i) => i.code === "BRITTLE_MEGA_REGEX_AC"));
     } finally {
       fs.rmSync(wsGit, { recursive: true, force: true });
     }

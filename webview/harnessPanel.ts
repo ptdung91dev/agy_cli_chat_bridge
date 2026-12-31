@@ -230,7 +230,7 @@ interface GraphEdge {
   anim?: boolean;
 }
 
-function getNodeErrorInfo(
+export function getNodeErrorInfo(
   run: RunState,
   node: HarnessAgentNode
 ): { errorCount: number; errorDetails: string[]; isRecovered: boolean } {
@@ -241,20 +241,64 @@ function getNodeErrorInfo(
     if (!details.includes(clean)) details.push(clean);
   };
 
-  // 1) Explicit recorded details from scheduler (new runs)
-  for (const d of node.errorDetails || []) pushUnique(d);
+  const isVerifyNode = node.id === "verify" || node.role === "tester";
+  const isVerifySummaryNoise = (line: string) =>
+    /^(?:Đạt\s+\d+\/\d+|\d+\/\d+\s+(?:passed|合格))$/.test(line.trim());
 
-  // 2) Failed acceptance evidence for verify node (works for historical runs too)
-  if (node.id === "verify" || node.role === "tester") {
-    for (const ev of run.evidence || []) {
-      if (!ev.passed) {
+  if (isVerifyNode) {
+    const evidenceList = Array.isArray(run.evidence) ? run.evidence : [];
+    const failedEvidence = evidenceList.filter((ev) => !ev.passed);
+    if (evidenceList.length > 0) {
+      for (const ev of failedEvidence) {
         const snippet = (ev.outputSummary || "").trim().slice(0, 320);
         pushUnique(`[${ev.acId}] (exit=${ev.exitCode ?? 1})${snippet ? `: ${snippet}` : ""}`);
       }
+      // Preserve non-summary scheduler error details only when they aren't duplicates of an existing [acId] entry
+      for (const d of node.errorDetails || []) {
+        const clean = String(d || "").trim();
+        if (!clean || isVerifySummaryNoise(clean)) continue;
+        const acPrefix = clean.match(/^\[([^\]]+)\]/)?.[1];
+        if (acPrefix && failedEvidence.some((ev) => ev.acId === acPrefix)) continue;
+        pushUnique(clean);
+      }
+    } else {
+      for (const d of node.errorDetails || []) {
+        if (!isVerifySummaryNoise(d)) pushUnique(d);
+      }
     }
+
+    if (details.length === 0 && (node.status === "failed" || node.status === "needs_coordinator")) {
+      pushUnique(node.resultSummary || node.currentActivity);
+    }
+
+    const hadError =
+      details.length > 0 ||
+      (node.errorCount ?? 0) > 0 ||
+      node.status === "failed" ||
+      node.status === "needs_coordinator";
+    const hasFailedEvidence = failedEvidence.length > 0;
+    const isRecovered =
+      hadError &&
+      (run.stage === "COMPLETED" ||
+        node.status === "completed" ||
+        Boolean(node.recovered) ||
+        (evidenceList.length > 0 && !hasFailedEvidence));
+    const count =
+      evidenceList.length > 0
+        ? details.length
+        : Math.max(node.errorCount ?? 0, details.length);
+
+    return {
+      errorCount: hadError ? Math.max(1, count) : 0,
+      errorDetails: details.slice(0, 30),
+      isRecovered,
+    };
   }
 
-  // 3) Escalations targeting this node (avoid leaking old esc-rev-* errors onto healthy review nodes)
+  // 1) Explicit recorded details from scheduler (new runs)
+  for (const d of node.errorDetails || []) pushUnique(d);
+
+  // 2) Escalations targeting this node (avoid leaking old esc-rev-* errors onto healthy review nodes)
   for (const esc of run.escalations || []) {
     if (esc.taskId === node.id) {
       pushUnique(esc.message || esc.title);
@@ -268,21 +312,21 @@ function getNodeErrorInfo(
     }
   }
 
-  // 4) Error entries in activityLog for this node
+  // 3) Error entries in activityLog for this node
   for (const act of run.activityLog || []) {
     if (act.taskId === node.id && (act.kind === "error" || act.status === "error")) {
       pushUnique(act.summary);
     }
   }
 
-  // 5) Failed tools summary
+  // 4) Failed tools summary
   for (const tl of node.tools || []) {
     if (tl.status === "error") {
       pushUnique(`${tl.name}${tl.target ? `: ${tl.target}` : ""}`);
     }
   }
 
-  // 6) Fallback to node resultSummary/currentActivity when node ended failed/needs_coordinator
+  // 5) Fallback to node resultSummary/currentActivity when node ended failed/needs_coordinator
   if (details.length === 0 && (node.status === "failed" || node.status === "needs_coordinator")) {
     pushUnique(node.resultSummary || node.currentActivity);
   }
@@ -312,7 +356,7 @@ function getNodeErrorInfo(
 
   return {
     errorCount: hadError ? Math.max(1, rawCount) : 0,
-    errorDetails: details.slice(0, 10),
+    errorDetails: details.slice(0, 30),
     isRecovered,
   };
 }

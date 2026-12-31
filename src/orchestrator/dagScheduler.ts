@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { killProcessTree, killProcessTreeSync } from "../acp/processTree.js";
 import {
   ensureHarnessHookInstalled,
@@ -246,6 +247,19 @@ const REVIEW_JSON_SCHEMA: Record<string, unknown> = {
         required: ["id", "lens", "severity", "evidence", "message", "fix"],
       },
     },
+    falsePositiveAcs: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          acId: { type: "string" },
+          targetFile: { type: "string" },
+          reason: { type: "string" },
+          verificationEvidence: { type: "string" },
+        },
+        required: ["acId", "targetFile", "reason", "verificationEvidence"],
+      },
+    },
   },
   required: ["findings"],
 };
@@ -363,6 +377,8 @@ function runSingleShellCommand(
     let stderr = "";
     let settled = false;
     const maxLen = 4 * 1024 * 1024;
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     const nodeEvalCode =
       process.platform === "win32" ? parseStandaloneNodeEval(command) : null;
     const psCommand =
@@ -371,6 +387,44 @@ function runSingleShellCommand(
       !/[;|&`\r\n]/.test(command)
         ? `if (-not (${command.trim()})) { exit 1 }`
         : command;
+
+    let tempPs1Path: string | null = null;
+    const cleanupTempPs1 = () => {
+      if (!tempPs1Path) return;
+      const p = tempPs1Path;
+      tempPs1Path = null;
+      try {
+        if (fs.existsSync(p)) fs.unlinkSync(p);
+      } catch {
+        // Ignore cleanup EBUSY
+      }
+    };
+
+    if (process.platform === "win32" && nodeEvalCode === null) {
+      try {
+        const candidate = path.join(
+          os.tmpdir(),
+          `agy-check-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.ps1`
+        );
+        const psScript = [
+          "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)",
+          "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+          "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+          "$PSDefaultParameterValues['Get-Content:Encoding'] = 'UTF8'",
+          "$PSDefaultParameterValues['Select-String:Encoding'] = 'UTF8'",
+          "$global:LASTEXITCODE = 0",
+          psCommand,
+          "if (-not $?) { exit $(if ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }) }",
+          "if ($LASTEXITCODE) { exit $LASTEXITCODE }",
+        ].join("\r\n");
+        // Write UTF-8 with BOM so Windows PowerShell 5.1 preserves Vietnamese/CJK literals & Get-Content UTF-8
+        fs.writeFileSync(candidate, `\uFEFF${psScript}\r\n`, "utf8");
+        tempPs1Path = candidate;
+      } catch {
+        tempPs1Path = null;
+      }
+    }
+
     const child =
       nodeEvalCode !== null
         ? spawn("node", ["-e", nodeEvalCode], {
@@ -380,11 +434,21 @@ function runSingleShellCommand(
             stdio: ["ignore", "pipe", "pipe"],
           })
         : process.platform === "win32"
-        ? spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psCommand], {
-            cwd,
-            windowsHide: true,
-            stdio: ["ignore", "pipe", "pipe"],
-          })
+        ? tempPs1Path
+          ? spawn(
+              "powershell.exe",
+              ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tempPs1Path],
+              {
+                cwd,
+                windowsHide: true,
+                stdio: ["ignore", "pipe", "pipe"],
+              }
+            )
+          : spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psCommand], {
+              cwd,
+              windowsHide: true,
+              stdio: ["ignore", "pipe", "pipe"],
+            })
         : spawn(command, {
             cwd,
             shell: true,
@@ -415,6 +479,8 @@ function runSingleShellCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
       if (pid) {
         hooks?.onExit?.(pid);
       }
@@ -423,15 +489,17 @@ function runSingleShellCommand(
     };
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      if (stdout.length < maxLen) stdout += chunk.toString("utf8");
+      if (stdout.length < maxLen) stdout += stdoutDecoder.write(chunk);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      if (stderr.length < maxLen) stderr += chunk.toString("utf8");
+      if (stderr.length < maxLen) stderr += stderrDecoder.write(chunk);
     });
     child.once("error", (err) => {
+      cleanupTempPs1();
       finish(1, `${stdout || ""}\n${stderr || ""}\n${err.message}`);
     });
     child.once("close", (code) => {
+      cleanupTempPs1();
       finish(typeof code === "number" ? code : 1);
     });
   });
@@ -2830,7 +2898,7 @@ export class DagScheduler {
             `\nRules: Do NOT modify source files. Only inspect real files in workspace and output the exact Spec JSON.`,
             `Auto-pick the best-fitting design/UI/tech option for this project and keep openQuestions EMPTY unless blocked by missing secrets/credentials or direct contradiction. Keep acceptance check commands short and Windows PowerShell 5.1-safe (use ';' instead of '&&' or '||').`,
             `For workspace paths containing brackets like '[id]' or '[slug]', ALWAYS use PowerShell '-LiteralPath' (e.g. 'Test-Path -LiteralPath ...', 'Get-Content -LiteralPath ...') or Node fs so PowerShell does not parse '[...]' as a wildcard.`,
-            `Every 'command' AC MUST test concrete new/changed behavior or symbols; NEVER write ACs that only check Test-Path or match pre-existing identifiers in unmodified code.`,
+            `Every 'command' AC MUST prefer real behavioral/compiler/test checks ('tsc --noEmit', 'npm test', 'node --test', importing helpers via 'node -e' to assert return values). NEVER write brittle mega-regexes (>4 -match/-notmatch clauses on Get-Content), NEVER hardcode long localized UI copy or arbitrary CSS classes ('36px', '640px'), NEVER forbid reusing shared constants/helpers across modules (anti-DRY), and print which specific invariant failed if multiple checks are needed.`,
             `NEVER use raw 'git status' checks as acceptance criteria (the user may already have unrelated dirty files in the working tree); verify only files created or modified by this run.`,
             `SELF-ASSESS COMPLEXITY in 'complexity' based on the real files you inspected (NOT prompt length):`,
             `- tier 'small' (score 1-3): focused bug fix or small UI tweak touching 1-3 files with clear low risk -> set skipSpecReview=true, skipFinalAcceptor=true, suggestedMaxReviewRounds=1, and include 1-2 ready-to-run tasks in 'suggestedTasks' (with valid non-empty ownedPaths, forbiddenPaths, requirementIds, dependsOn, brief) so the separate Planner CLI can be skipped.`,
@@ -3059,8 +3127,8 @@ export class DagScheduler {
             ? `Round ${round} delta re-check of updated Spec JSON. Read '${specFilePath}' via read_file. Focus ONLY on whether prior blocker/major findings are resolved and check any newly modified parts.`
             : `Round ${round} delta re-check of updated Spec JSON. Focus ONLY on whether prior blocker/major findings are resolved and check any newly modified lines.\n\nUPDATED SPEC:\n${specRefText}`
           : specRefText.length > 12000
-            ? `Act as independent Tech Reviewer. Read '${specFilePath}' via read_file and find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable ACs with concrete evidence.`
-            : `Act as independent Tech Reviewer. Find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable ACs with concrete evidence.\n\nSPEC:\n${specRefText}`;
+            ? `Act as independent Tech Reviewer. Read '${specFilePath}' via read_file and find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable/brittle ACs (flag brittle Get-Content mega-regexes >4 clauses, hardcoded long UI copy, or anti-DRY literal checks as major) with concrete evidence.`
+            : `Act as independent Tech Reviewer. Find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable/brittle ACs (flag brittle Get-Content mega-regexes >4 clauses, hardcoded long UI copy, or anti-DRY literal checks as major) with concrete evidence.\n\nSPEC:\n${specRefText}`;
         const skepticPrompt = attachmentsBlock
           ? `${skepticPromptBase}\n\n${attachmentsBlock}`
           : skepticPromptBase;
@@ -3433,8 +3501,10 @@ export class DagScheduler {
         return false;
       }
 
-      const allowWorkspaceFiles =
-        this.options.callbacks?.getPermissionPolicy?.().allowWorkspaceFiles !== false;
+      const wavePerms = resolveEffectiveFilePermissions(
+        this.options.callbacks?.getPermissionPolicy?.() ?? DEFAULT_PERMISSION_POLICY
+      );
+      const allowWorkspaceFiles = wavePerms.workspaceEdit;
       const effectiveWaveOwnedPaths =
         waveTasks.length === 1 && allowWorkspaceFiles ? ["**"] : waveOwnedPaths;
       const waveApprovedPaths = waveTasks.flatMap(
@@ -3988,6 +4058,9 @@ export class DagScheduler {
         status: "running",
       });
       verifyNode.tools = [];
+      verifyNode.errorDetails = [];
+      verifyNode.errorCount = 0;
+      verifyNode.recovered = false;
       this.saveState(state);
     }
     const pushVerifyTool = (acId: string, target: string, passed: boolean) => {
@@ -3998,8 +4071,8 @@ export class DagScheduler {
         target: target.slice(0, 80),
         status: passed ? "done" : "error",
       });
-      if (verifyNode.tools.length > 20) {
-        verifyNode.tools.splice(0, verifyNode.tools.length - 20);
+      if (verifyNode.tools.length > 100) {
+        verifyNode.tools.splice(0, verifyNode.tools.length - 100);
       }
     };
     const evidence: AcceptanceEvidence[] = [];
@@ -4160,13 +4233,16 @@ export class DagScheduler {
         `Đạt ${passedCount}/${evidence.length}`,
         `${passedCount}/${evidence.length} 合格`
       );
+      verifyNode.currentActivity = summary;
+      verifyNode.resultSummary = summary;
       this.finishAgent(
         state,
         "verify",
         failedCount === 0 ? "completed" : "failed",
-        0,
-        summary
+        0
       );
+      verifyNode.currentActivity = summary;
+      verifyNode.resultSummary = summary;
     }
     this.saveState(state);
   }
@@ -4195,6 +4271,7 @@ export class DagScheduler {
         attachmentsBlock,
         acceptorNote,
         `When UI or user-facing text is modified, flag stereotypical AI traits as 'major': em-dashes ('—'/'―') in copy/UI text, colored border-left accent stripes on cards, gratuitous purple/neon gradients, glowing shadows, overly rounded bubble cards, or excessive box-inside-box nesting.`,
+        `If workspace code cleanly implements a requirement (e.g. reuses shared constants/helpers cleanly) and a failed machine AC in Evidence is strictly a false-positive brittle grep/literal check rather than a real defect, record it in 'falsePositiveAcs' with exact targetFile & verificationEvidence instead of asking the fixer to degrade code quality.`,
         `Return ONLY real blocker/major/minor findings with concrete file evidence.`,
       ].filter(Boolean).join("\n");
 
@@ -4305,9 +4382,58 @@ export class DagScheduler {
         }
         continue;
       }
-      const rawFindings = ((rev.structuredOutput as { findings?: ReviewFinding[] })?.findings || []);
+      const structured = rev.structuredOutput as {
+        findings?: ReviewFinding[];
+        falsePositiveAcs?: Array<{
+          acId?: string;
+          targetFile?: string;
+          reason?: string;
+          verificationEvidence?: string;
+        }>;
+      };
+      const rawFindings = structured?.findings || [];
       const { kept } = filterFindingsWithEvidence(rawFindings, this.options.workspaceRoot);
       const blocking = kept.filter((f) => f.severity === "blocker" || f.severity === "major");
+
+      // If reviewer has 0 blocking code findings and verifies failing ACs are purely brittle regex false-positives
+      // with real existing file + evidence, mark those equivalent ACs passed so review doesn't loop forever.
+      const rawFalsePositives = Array.isArray(structured?.falsePositiveAcs)
+        ? structured.falsePositiveAcs
+        : [];
+      const verifiedFpByAcId = new Map<string, { reason: string; verificationEvidence: string }>();
+      for (const fp of rawFalsePositives) {
+        const acId = String(fp?.acId || "").trim();
+        const targetFile = String(fp?.targetFile || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
+        const reason = String(fp?.reason || "").trim();
+        const verificationEvidence = String(fp?.verificationEvidence || "").trim();
+        if (!acId || !targetFile || reason.length < 4 || verificationEvidence.length < 8) continue;
+        const absTarget = path.resolve(this.options.workspaceRoot, targetFile);
+        const relCheck = path.relative(path.resolve(this.options.workspaceRoot), absTarget);
+        const insideWs = !relCheck.startsWith("..") && !path.isAbsolute(relCheck);
+        if (insideWs && fs.existsSync(absTarget)) {
+          verifiedFpByAcId.set(acId, { reason, verificationEvidence });
+        }
+      }
+      if (blocking.length === 0 && verifiedFpByAcId.size > 0) {
+        let updatedAny = false;
+        for (const ev of state.evidence) {
+          if (!ev.passed && verifiedFpByAcId.has(ev.acId)) {
+            const fp = verifiedFpByAcId.get(ev.acId)!;
+            ev.passed = true;
+            ev.exitCode = 0;
+            ev.outputSummary = `[VERIFIED_EQUIVALENT_BY_REVIEW] ${fp.reason} (${fp.verificationEvidence.slice(0, 220)})`;
+            updatedAny = true;
+          }
+        }
+        if (updatedAny) {
+          this.appendLedger(
+            state.runId,
+            `Review round ${round} verified false-positive brittle AC(s) as equivalent: ${Array.from(verifiedFpByAcId.keys()).join(", ")}.`
+          );
+          this.saveState(state);
+        }
+      }
+
       const machineFailed = state.evidence.some((e) => !e.passed);
       const mustReqIds = new Set(
         (state.spec?.requirements || [])
@@ -4380,9 +4506,11 @@ export class DagScheduler {
         return false;
       }
 
-      // Auto-fix round: allow full workspace when workspace writes are enabled (running solo)
-      const allowWorkspaceFiles =
-        this.options.callbacks?.getPermissionPolicy?.().allowWorkspaceFiles !== false;
+      // Auto-fix round: allow full workspace when workspace EDIT is enabled (running solo)
+      const fixPerms = resolveEffectiveFilePermissions(
+        this.options.callbacks?.getPermissionPolicy?.() ?? DEFAULT_PERMISSION_POLICY
+      );
+      const allowWorkspaceFiles = fixPerms.workspaceEdit;
       if (!allowWorkspaceFiles && state.touchedFiles.length === 0) {
         this.finishAgent(
           state,
