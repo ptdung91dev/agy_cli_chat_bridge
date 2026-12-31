@@ -1971,6 +1971,103 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
       assert.equal(fixCalled, false);
       assert.equal(revState.evidence[0].passed, true);
       assert.match(revState.evidence[0].outputSummary, /VERIFIED_EQUIVALENT_BY_REVIEW/);
+
+      // 4) executeSingleTask preserves fix edits when exitCode=0 & BLOCKED cites spec.json false-positive,
+      //    while rolling back on real defects or when no files changed.
+      const fixFile = path.join(ws, "fix_target.ts");
+      fs.writeFileSync(fixFile, "export const v = 1;\n", "utf8");
+      const makeFixTask = (id) => ({
+        task: {
+          id,
+          title: "fix",
+          role: "fix",
+          requirementIds: ["R1"],
+          dependsOn: [],
+          ownedPaths: ["**"],
+          forbiddenPaths: [],
+          brief: "fix",
+        },
+        waveIndex: 1001,
+        status: "pending",
+        attempts: 0,
+        changedFiles: [],
+        tokensUsed: 0,
+      });
+
+      // 4a) spec.json / -Encoding UTF8 false-positive BLOCKED with real edit -> preserve & return true
+      const stKeep = makeBaseRunState(ws, "run-fix-preserve");
+      stKeep.stage = "G5_EXECUTE";
+      fs.mkdirSync(sched.getRunDir(stKeep.runId), { recursive: true });
+      const tKeep = makeFixTask("fix-r1");
+      stKeep.tasks = [tKeep];
+      sched.runner.run = async () => {
+        fs.writeFileSync(fixFile, "export const v = 2;\n", "utf8");
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          report: {
+            status: "BLOCKED",
+            summary: "Fixed both major issues; raw spec.json check fails due to missing -Encoding UTF8.",
+            changedFiles: ["fix_target.ts"],
+            checksRun: [],
+            risks: [],
+          },
+        };
+      };
+      const keptOk = await sched.executeSingleTask(stKeep, tKeep, ["**"], "worker-m", true);
+      assert.equal(keptOk, true);
+      assert.equal(tKeep.status, "completed");
+      assert.equal(fs.readFileSync(fixFile, "utf8"), "export const v = 2;\n");
+
+      // 4b) Real defect BLOCKED (no false-positive reason) -> rollback & return false
+      const stRollbackReal = makeBaseRunState(ws, "run-fix-rollback-real");
+      stRollbackReal.stage = "G5_EXECUTE";
+      fs.mkdirSync(sched.getRunDir(stRollbackReal.runId), { recursive: true });
+      const tReal = makeFixTask("fix-r1");
+      stRollbackReal.tasks = [tReal];
+      sched.runner.run = async () => {
+        fs.writeFileSync(fixFile, "export const v = 3;\n", "utf8");
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          report: {
+            status: "BLOCKED",
+            summary: "Cannot resolve circular dependency in module.",
+            changedFiles: ["fix_target.ts"],
+            checksRun: [],
+            risks: [],
+          },
+        };
+      };
+      const realOk = await sched.executeSingleTask(stRollbackReal, tReal, ["**"], "worker-m", true);
+      assert.equal(realOk, false);
+      assert.equal(fs.readFileSync(fixFile, "utf8"), "export const v = 2;\n");
+
+      // 4c) spec.json false-positive BLOCKED with NO actual changed files -> rollback & return false
+      const stRollbackEmpty = makeBaseRunState(ws, "run-fix-rollback-empty");
+      stRollbackEmpty.stage = "G5_EXECUTE";
+      fs.mkdirSync(sched.getRunDir(stRollbackEmpty.runId), { recursive: true });
+      const tEmpty = makeFixTask("fix-r1");
+      stRollbackEmpty.tasks = [tEmpty];
+      sched.runner.run = async () => ({
+        exitCode: 0,
+        timedOut: false,
+        quotaExceeded: false,
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+        report: {
+          status: "BLOCKED",
+          summary: "spec.json check fails due to missing -Encoding UTF8.",
+          changedFiles: [],
+          checksRun: [],
+          risks: [],
+        },
+      });
+      const emptyOk = await sched.executeSingleTask(stRollbackEmpty, tEmpty, ["**"], "worker-m", true);
+      assert.equal(emptyOk, false);
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }

@@ -3982,7 +3982,25 @@ export class DagScheduler {
         return false;
       }
 
-      if (!res.report || res.report.status === "BLOCKED" || res.exitCode !== 0) {
+      const actualChanged = workspaceWide
+        ? audit.changed
+        : audit.changed.filter((f) => matchesAnyPathPattern(f, effectiveOwnedPaths));
+
+      const blockSummary = String(res.report?.summary || "");
+      const isSpecFalsePositiveBlocked =
+        task.role === "fix" &&
+        res.exitCode === 0 &&
+        res.report?.status === "BLOCKED" &&
+        actualChanged.length > 0 &&
+        /spec\.json|false[- ]?(?:positive|negative)|-Encoding\s+UTF8|shell[- ]?quoting|brittle\s+regex/i.test(blockSummary) &&
+        !/HARNESS_GUARD|out-of-scope|typecheck\s+fail|tsc\s+fail/i.test(blockSummary);
+
+      if (isSpecFalsePositiveBlocked) {
+        this.appendLedger(
+          state.runId,
+          `Preserved ${actualChanged.length} fix edit(s) from '${task.id}' despite BLOCKED citing spec.json false-positive check: ${blockSummary.slice(0, 200)}`
+        );
+      } else if (!res.report || res.report.status === "BLOCKED" || res.exitCode !== 0) {
         rollbackTask(this.options.workspaceRoot, state.runId, task.id, userDirtyForRollback);
         const rawErr =
           res.error ||
@@ -4000,11 +4018,8 @@ export class DagScheduler {
         );
       }
 
-      const actualChanged = workspaceWide
-        ? audit.changed
-        : audit.changed.filter((f) => matchesAnyPathPattern(f, effectiveOwnedPaths));
       tState.status = "completed";
-      tState.changedFiles = Array.from(new Set([...res.report.changedFiles, ...actualChanged]));
+      tState.changedFiles = Array.from(new Set([...(res.report?.changedFiles || []), ...actualChanged]));
       tState.finishedAt = new Date().toISOString();
       if (tState.changedFiles.length > 0) {
         state.touchedFiles = Array.from(new Set([...state.touchedFiles, ...tState.changedFiles]));
@@ -4267,7 +4282,7 @@ export class DagScheduler {
           ? `Execute converge-review round ${round} (delta re-check). Verify prior findings are resolved and check only newly modified lines.`
           : `Execute converge-review round ${round}. Focus on touched files and machine evidence.`,
         `Touched files: ${state.touchedFiles.join(", ")}`,
-        `Evidence summary: ${JSON.stringify(state.evidence.map((e) => ({ acId: e.acId, passed: e.passed, exitCode: e.exitCode })))}`,
+        `Evidence summary: ${JSON.stringify(state.evidence.map((e) => ({ acId: e.acId, passed: e.passed, exitCode: e.exitCode, outputSummary: e.passed ? undefined : (e.outputSummary || "").slice(-240) })))}`,
         attachmentsBlock,
         acceptorNote,
         `When UI or user-facing text is modified, flag stereotypical AI traits as 'major': em-dashes ('—'/'―') in copy/UI text, colored border-left accent stripes on cards, gratuitous purple/neon gradients, glowing shadows, overly rounded bubble cards, or excessive box-inside-box nesting.`,
@@ -4567,7 +4582,7 @@ export class DagScheduler {
           forbiddenPaths: [],
           brief: [
             "Fix ONLY these blocking findings and failing checks:",
-            "NEVER edit or create files under .agy-run/ or .git/ (HARNESS_GUARD strictly blocks all control-plane writes). If a check fails purely due to shell-quoting/syntax in spec.json rather than a defect in workspace code, do NOT touch .agy-run/; report BLOCKED explaining the quoting issue.",
+            "NEVER edit or create files under .agy-run/ or .git/ (HARNESS_GUARD strictly blocks all control-plane writes). Fix every real code/logic defect and genuine missing requirement in workspace source files, then return status='DONE' (NOT 'BLOCKED') even if an old regex/encoding check in spec.json still fails in your shell; note any brittle/false-positive spec.json checks in 'risks' so the Orchestrator UTF-8 runner and next Code Review round can verify and resolve them without rolling back your fixes.",
             ...blocking.map((b) => `- [${b.severity}] ${b.file || ""}:${b.line || ""} ${b.message} -> ${b.fix}`),
             ...state.evidence.filter((e) => !e.passed).map((e) => `- [FAILED ${e.acId}] ${e.outputSummary.slice(-300)}`),
           ].join("\n"),
