@@ -1040,4 +1040,65 @@ describe("Harness inline chat integration & live events", () => {
     const ioValBlock = cssSrc.match(/\.h-io-val\s*\{([^}]*)\}/)?.[1] || "";
     assert.doesNotMatch(ioValBlock, /-webkit-line-clamp/);
   });
+
+  it("renders Team AI Report tab, completion banner, and legacy fallback report cleanly", async () => {
+    const {
+      buildRunReportSummary,
+      formatInlineReportMarkdown,
+    } = await loadBundledModule("webview/harnessPanel.ts");
+    const cvpSrc = fs.readFileSync(path.resolve("src/extension/chatViewProvider.ts"), "utf8");
+    const hpSrc = fs.readFileSync(path.resolve("webview/harnessPanel.ts"), "utf8");
+    assert.match(cvpSrc, /id="btnTeamSubReport"/);
+    assert.match(hpSrc, /data-h-open-report/);
+    assert.match(hpSrc, /data-h-copy-report/);
+
+    const legacyRun = {
+      runId: "run-legacy",
+      workspaceRoot: "/ws",
+      originalRequest: "Fix lag in 3D viewer",
+      flowTier: "medium",
+      stage: "COMPLETED",
+      milestones: [],
+      tasks: [
+        {
+          task: {
+            id: "T1",
+            title: "Optimize render loop",
+            role: "worker",
+            requirementIds: ["R1"],
+            dependsOn: [],
+            ownedPaths: ["a.tsx"],
+            forbiddenPaths: [],
+            brief: "b",
+          },
+          waveIndex: 0,
+          status: "completed",
+          attempts: 1,
+          changedFiles: ["a.tsx"],
+          tokensUsed: 100,
+        },
+      ],
+      agents: [{ id: "T1", role: "worker", title: "T1", waveIndex: 0, status: "completed", dependsOn: [], ownedPaths: ["a.tsx"], tokens: 100, tools: [], resultSummary: "Switched to rAF throttling" }],
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      specRound: 1,
+      evidence: [{ acId: "AC-1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" }],
+      escalations: [],
+      touchedFiles: ["a.tsx"],
+      usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+      createdAt: "2026-12-31T00:00:00Z",
+      updatedAt: "2026-12-31T00:01:00Z",
+    };
+
+    const rep = buildRunReportSummary(legacyRun, "vi");
+    assert.equal(rep.outcome, "completed");
+    assert.equal(rep.markdownPath, undefined);
+    assert.equal(rep.workDone[0].summary, "Switched to rAF throttling");
+    assert.equal(rep.verification.passed, 1);
+
+    const md = formatInlineReportMarkdown(legacyRun, "vi");
+    assert.match(md, /Báo cáo tổng hợp kết quả/);
+    assert.match(md, /Switched to rAF throttling/);
+    assert.match(md, /a\.tsx/);
+  });
 });

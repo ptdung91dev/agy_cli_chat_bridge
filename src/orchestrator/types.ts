@@ -154,6 +154,8 @@ export interface TaskRuntimeState {
   conversationId?: string;
   attempts: number;
   lastError?: string;
+  summary?: string;
+  risks?: string[];
   changedFiles: string[];
   tokensUsed: number;
   startedAt?: string;
@@ -354,6 +356,34 @@ export interface RunAttachmentRef {
   note?: string;
 }
 
+export interface RunFinalReport {
+  generatedAt: string;
+  outcome: "completed" | "failed" | "stopped" | "waiting_user" | "paused";
+  headline: string;
+  rootCauseOrAnalysis?: string;
+  acceptanceSummary?: string;
+  intentCheck?: string;
+  workDone: Array<{
+    taskId: string;
+    title: string;
+    role: string;
+    status: TaskRuntimeState["status"];
+    summary: string;
+    changedFiles: string[];
+    risks?: string[];
+    error?: string;
+  }>;
+  changedFiles: string[];
+  verification: {
+    total: number;
+    passed: number;
+    failed: number;
+    failedItems: Array<{ acId: string; exitCode?: number; summary: string }>;
+  };
+  issuesAndNotes: string[];
+  markdownPath?: string;
+}
+
 export interface RunState {
   runId: string;
   workspaceRoot: string;
@@ -382,6 +412,9 @@ export interface RunState {
   escalations: EscalationItem[];
   touchedFiles: string[];
   usage: RunTokenUsage;
+  acceptanceSummary?: string;
+  acceptanceIntentCheck?: string;
+  finalReport?: RunFinalReport;
   lastError?: string;
   pausedUntil?: string;
   activeElapsedMs?: number;

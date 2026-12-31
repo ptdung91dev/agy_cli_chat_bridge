@@ -45,6 +45,8 @@ import {
 } from "../shared/permissionPolicy.js";
 import { formatCompactTokens } from "../shared/chatFeatures.js";
 import type { UiLocale } from "../shared/i18n.js";
+import { buildRunFinalReport, formatRunReportMarkdown } from "../shared/runReport.js";
+export { buildRunFinalReport, formatRunReportMarkdown };
 import type { ContextTag, ImageAttachmentInput } from "../shared/types.js";
 import type {
   AcceptanceEvidence,
@@ -1695,6 +1697,7 @@ export class DagScheduler {
   reconcileStateForContinue(state: RunState): { completedCount: number; requeuedIds: string[] } {
     state.lastError = undefined;
     state.activeWorker = undefined;
+    state.finalReport = undefined;
     const stopFile = this.getStopFilePath(state.runId);
     if (fs.existsSync(stopFile)) {
       fs.rmSync(stopFile, { force: true });
@@ -2425,6 +2428,7 @@ export class DagScheduler {
             this.setStage(state, "G9_RETROSPECT");
             await this.options.callbacks?.onRetrospective?.(state);
             this.setStage(state, "COMPLETED");
+            this.persistFinalReport(state);
             this.appendLedger(state.runId, "Run COMPLETED.");
             return state;
           }
@@ -2479,6 +2483,9 @@ export class DagScheduler {
           void this.runner.killAllForRun(state.runId);
           this.flushActiveElapsed(state, false);
           this.finalizeStoppedOrFailedIfActive(state);
+          if (TERMINAL_OR_PAUSED_STAGES.has(state.stage) && (state.stage !== "COMPLETED" || !state.finalReport)) {
+            this.persistFinalReport(state);
+          }
           this.isDriving = false;
           this.drivingPromise = null;
           this.leaseManager.releaseAllForRun(state.runId);
@@ -2488,6 +2495,21 @@ export class DagScheduler {
 
     this.drivingPromise = task;
     return task;
+  }
+
+  private persistFinalReport(state: RunState): void {
+    const locale = this.options.callbacks?.getLocale?.() || "en";
+    const draft = buildRunFinalReport(state, locale);
+    try {
+      const reportPath = path.join(this.getRunDir(state.runId), "report.md");
+      fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+      fs.writeFileSync(reportPath, formatRunReportMarkdown(state, draft, locale), "utf8");
+      draft.markdownPath = "report.md";
+    } catch {
+      // Non-fatal: omit markdownPath so UI only links to existing report.md
+    }
+    state.finalReport = draft;
+    this.saveState(state);
   }
 
   private getBriefingPath(runId: string): string {
@@ -3981,6 +4003,7 @@ export class DagScheduler {
           );
         }
         tState.status = "needs_coordinator";
+        tState.summary = res.report?.summary?.trim() || tState.summary;
         tState.lastError = res.report.escalation?.reason || res.report.summary;
         this.finishAgent(
           state,
@@ -4029,6 +4052,7 @@ export class DagScheduler {
           `Preserved ${actualChanged.length} fix edit(s) from '${task.id}' despite BLOCKED citing spec.json false-positive check: ${blockSummary.slice(0, 200)}`
         );
       } else if (!res.report || res.report.status === "BLOCKED" || res.exitCode !== 0) {
+        tState.summary = res.report?.summary?.trim() || tState.summary;
         rollbackTask(this.options.workspaceRoot, state.runId, task.id, userDirtyForRollback);
         const rawErr =
           res.error ||
@@ -4047,6 +4071,10 @@ export class DagScheduler {
       }
 
       tState.status = "completed";
+      tState.summary = res.report?.summary?.trim() || undefined;
+      tState.risks = Array.isArray(res.report?.risks)
+        ? res.report.risks.map((r) => String(r || "").trim()).filter(Boolean)
+        : undefined;
       tState.changedFiles = Array.from(new Set([...(res.report?.changedFiles || []), ...actualChanged]));
       tState.finishedAt = new Date().toISOString();
       if (tState.changedFiles.length > 0) {
@@ -5007,6 +5035,8 @@ export class DagScheduler {
       return false;
     }
 
+    state.acceptanceSummary = out.summary?.trim() || undefined;
+    state.acceptanceIntentCheck = out.intentCheck?.trim() || undefined;
     this.finishAgent(
       state,
       "final-acceptor",

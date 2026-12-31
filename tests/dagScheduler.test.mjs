@@ -2251,4 +2251,106 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("builds and persists final RunFinalReport and report.md for completed and failed runs", async () => {
+    const {
+      DagScheduler,
+      buildRunFinalReport,
+      formatRunReportMarkdown,
+    } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-final-report-"));
+    try {
+      const sched = new DagScheduler({
+        workspaceRoot: ws,
+        callbacks: { getLocale: () => "vi" },
+      });
+      const stOk = makeBaseRunState(ws, "run-rep-ok");
+      stOk.stage = "COMPLETED";
+      stOk.originalRequest = "Toi uu 3D viewer";
+      stOk.triage = {
+        category: "feature_multi_file",
+        strategy: "standard_flow",
+        tier: "medium",
+        shouldModifySourceCode: true,
+        confidence: 0.9,
+        source: "ai",
+        riskSignals: [],
+        reason: "Cham nhieu file renderer",
+      };
+      stOk.spec = {
+        runId: stOk.runId,
+        version: 1,
+        originalRequest: stOk.originalRequest,
+        interpretation: "Chuyen box meshes sang InstancedMesh va toi uu shadow",
+        goals: ["Giam draw calls"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+      };
+      stOk.touchedFiles = ["CPacker/app/components/load_viewer_3d.tsx"];
+      stOk.acceptanceSummary = "Tat ca tieu chi hieu nang da dat";
+      stOk.acceptanceIntentCheck = "Dung yeu cau toi uu lag";
+      stOk.tasks = [
+        {
+          task: {
+            id: "T1",
+            title: "Convert to InstancedMesh",
+            role: "worker",
+            requirementIds: ["R1"],
+            dependsOn: [],
+            ownedPaths: ["CPacker/app/components/load_viewer_3d.tsx"],
+            forbiddenPaths: [],
+            brief: "b",
+          },
+          waveIndex: 0,
+          status: "completed",
+          attempts: 1,
+          summary: "Da thay 500 Mesh bang InstancedMesh",
+          risks: ["Can theo doi bo nho GPU tren mobile"],
+          changedFiles: ["CPacker/app/components/load_viewer_3d.tsx"],
+          tokensUsed: 1200,
+        },
+      ];
+      stOk.evidence = [
+        { acId: "AC-1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+
+      const repOk = buildRunFinalReport(stOk, "vi");
+      assert.equal(repOk.outcome, "completed");
+      assert.equal(repOk.changedFiles.length, 1);
+      assert.equal(repOk.verification.passed, 1);
+      assert.equal(repOk.workDone[0].summary, "Da thay 500 Mesh bang InstancedMesh");
+      assert.ok(repOk.rootCauseOrAnalysis.includes("InstancedMesh"));
+      assert.ok(repOk.issuesAndNotes.some((n) => n.includes("GPU")));
+      assert.equal(repOk.markdownPath, undefined);
+
+      const mdOk = formatRunReportMarkdown(stOk, repOk, "vi");
+      assert.match(mdOk, /Báo cáo tổng hợp kết quả/);
+      assert.match(mdOk, /Da thay 500 Mesh bang InstancedMesh/);
+      assert.match(mdOk, /Tat ca tieu chi hieu nang da dat/);
+
+      sched.persistFinalReport(stOk);
+      const savedMdPath = path.join(sched.getRunDir(stOk.runId), "report.md");
+      assert.equal(fs.existsSync(savedMdPath), true);
+      assert.ok(stOk.finalReport);
+      assert.equal(stOk.finalReport.markdownPath, "report.md");
+      assert.match(fs.readFileSync(savedMdPath, "utf8"), /CPacker\/app\/components\/load_viewer_3d\.tsx/);
+      sched.reconcileStateForContinue(stOk);
+      assert.equal(stOk.finalReport, undefined);
+
+      // Failed run captures root cause in headline and rootCauseOrAnalysis
+      const stFail = makeBaseRunState(ws, "run-rep-fail");
+      stFail.stage = "FAILED";
+      stFail.lastError = "T1: ENOENT package.json";
+      const repFail = buildRunFinalReport(stFail, "vi");
+      assert.equal(repFail.outcome, "failed");
+      assert.match(repFail.headline, /ENOENT/);
+      assert.match(repFail.rootCauseOrAnalysis || "", /ENOENT/);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
 });

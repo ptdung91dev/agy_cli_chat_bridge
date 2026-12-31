@@ -153,6 +153,7 @@ const btnBackToHistory = document.getElementById("btnBackToHistory") as HTMLButt
 const teamTopControls = document.getElementById("teamTopControls");
 const teamSegToggle = document.getElementById("teamSegToggle");
 const btnTeamSubGraph = document.getElementById("btnTeamSubGraph") as HTMLButtonElement | null;
+const btnTeamSubReport = document.getElementById("btnTeamSubReport") as HTMLButtonElement | null;
 const btnTeamSubConsole = document.getElementById("btnTeamSubConsole") as HTMLButtonElement | null;
 const teamGovSlots = document.getElementById("teamGovSlots");
 const teamSlotBars = document.getElementById("teamSlotBars");
@@ -671,6 +672,7 @@ function syncTopbarControls(): void {
   teamTopControls?.classList.toggle("hidden", !isHarness);
   teamSegToggle?.classList.toggle("hidden", !(isHarness && teamState.hasRun));
   btnTeamSubGraph?.classList.toggle("is-active", teamState.subView === "graph");
+  btnTeamSubReport?.classList.toggle("is-active", teamState.subView === "report");
   btnTeamSubConsole?.classList.toggle("is-active", teamState.subView === "console");
   if (teamGovSlots) {
     teamGovSlots.className = `h-gov-slots zone-${teamState.govZone}`;
@@ -1146,6 +1148,7 @@ btnBackToHistory?.addEventListener("click", () => {
 });
 
 btnTeamSubGraph?.addEventListener("click", () => harnessPanel.setSubView("graph"));
+btnTeamSubReport?.addEventListener("click", () => harnessPanel.setSubView("report"));
 btnTeamSubConsole?.addEventListener("click", () => harnessPanel.setSubView("console"));
 btnTeamResume?.addEventListener("click", () => harnessPanel.resumeActiveRun());
 btnTeamStop?.addEventListener("click", () => harnessPanel.stopAll());

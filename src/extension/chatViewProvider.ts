@@ -3397,6 +3397,7 @@ export class GeminiChatViewProvider
         <div class="topbar-team-controls hidden" id="teamTopControls">
           <div class="h-seg-toggle hidden" id="teamSegToggle">
             <button type="button" class="h-seg-btn is-active" id="btnTeamSubGraph" data-team-sub="graph" data-i18n="harnessViewFlow">${t(locale, "harnessViewFlow")}</button>
+            <button type="button" class="h-seg-btn" id="btnTeamSubReport" data-team-sub="report" data-i18n="harnessViewReport">${t(locale, "harnessViewReport")}</button>
             <button type="button" class="h-seg-btn" id="btnTeamSubConsole" data-team-sub="console" data-i18n="harnessViewConsole">${t(locale, "harnessViewConsole")}</button>
           </div>
           <div class="h-gov-slots zone-green" id="teamGovSlots">

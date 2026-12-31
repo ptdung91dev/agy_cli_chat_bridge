@@ -1,11 +1,13 @@
 import type {
   HarnessAgentNode,
   OrchestratorDashboardSnapshot,
+  RunFinalReport,
   RunStage,
   RunState,
 } from "../src/orchestrator/types.js";
 import { formatCompactTokens, formatElapsedDuration } from "../src/shared/chatFeatures.js";
 import { t, type UiLocale, type UiMessageKey } from "../src/shared/i18n.js";
+import { buildRunFinalReport, formatRunReportMarkdown } from "../src/shared/runReport.js";
 import type { WebviewToExtensionMessage } from "../src/shared/types.js";
 import { escapeHtml } from "./markdown.js";
 
@@ -14,7 +16,7 @@ export interface HarnessTopBarState {
   running: boolean;
   canContinue: boolean;
   showBack: boolean;
-  subView: "graph" | "console";
+  subView: "graph" | "report" | "console";
   govZone: string;
   govTooltip: string;
   slotBarsHtml: string;
@@ -499,12 +501,45 @@ function buildDynamicEdges(run: RunState, tiers: HarnessAgentNode[][], locale: U
   return edges;
 }
 
+export function buildRunReportSummary(run: RunState, locale: UiLocale = "en"): RunFinalReport {
+  return run.finalReport ?? buildRunFinalReport(run, locale);
+}
+
+export function formatInlineReportMarkdown(run: RunState, locale: UiLocale = "en"): string {
+  return formatRunReportMarkdown(run, buildRunReportSummary(run, locale), locale);
+}
+
+function copyTextWithFallback(
+  text: string,
+  onSuccess: () => void
+): void {
+  const fallbackCopy = (value: string) => {
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand("copy");
+      onSuccess();
+    } finally {
+      ta.remove();
+    }
+  };
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    navigator.clipboard.writeText(text).then(onSuccess).catch(() => fallbackCopy(text));
+  } else {
+    fallbackCopy(text);
+  }
+}
+
 export function createHarnessPanelController(deps: HarnessInlineDeps) {
   const topBadge = document.getElementById("harnessStatusDot");
   const dockSlot = document.getElementById("harnessDockSlot");
   let latest: OrchestratorDashboardSnapshot | null = null;
   let cardEl: HTMLElement | null = null;
-  let subView: "graph" | "console" = "graph";
+  let subView: "graph" | "report" | "console" = "graph";
   let consoleFilter = "ALL";
   let promptOpen = false;
   let selectedNodeId: string | null = null;
@@ -1448,10 +1483,121 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
             ${run.tasks.length > 0 ? `<button type="button" class="h-chip-link" data-h-open-file="plan.json" data-h-run-id="${escapeHtml(run.runId)}">plan</button>` : ""}
             ${run.specHash ? `<button type="button" class="h-chip-link" data-h-open-file="briefing.md" data-h-run-id="${escapeHtml(run.runId)}">briefing</button>` : ""}
             <button type="button" class="h-chip-link" data-h-open-file="ledger.md" data-h-run-id="${escapeHtml(run.runId)}">ledger</button>
+            ${run.finalReport?.markdownPath ? `<button type="button" class="h-chip-link" data-h-open-file="report.md" data-h-run-id="${escapeHtml(run.runId)}">report</button>` : ""}
             ${touchedBadgeHtml}
           </div>
         </div>
         ${inspBodyCollapsed ? "" : `<div class="h-insp-body">${tabBodyHtml}</div>`}
+      </div>`;
+  }
+
+  function buildReportViewHtml(run: RunState, locale: UiLocale, running: boolean): string {
+    const rep = buildRunReportSummary(run, locale);
+    const durLabel = formatElapsedMs(computeRunElapsedMs(run, running));
+    const copyLabel = locale === "ja" ? "コピー" : "Copy";
+    const statusLabel =
+      rep.outcome === "completed"
+        ? locale === "vi" ? "Hoàn thành" : locale === "ja" ? "完了" : "Completed"
+        : rep.outcome === "failed"
+        ? locale === "vi" ? "Thất bại" : locale === "ja" ? "失敗" : "Failed"
+        : rep.outcome === "stopped"
+        ? locale === "vi" ? "Đã dừng" : locale === "ja" ? "停止" : "Stopped"
+        : rep.outcome === "waiting_user"
+        ? locale === "vi" ? "Chờ xác nhận" : locale === "ja" ? "確認待ち" : "Waiting"
+        : locale === "vi" ? "Tạm dừng" : locale === "ja" ? "一時停止" : "Paused";
+    const secAnalysis = locale === "vi" ? "Tổng quan & Nguyên nhân / Phân tích" : locale === "ja" ? "概要・分析・原因" : "Overview & Analysis / Root Cause";
+    const secAccept = locale === "vi" ? "Kết luận nghiệm thu" : locale === "ja" ? "最終受入判定" : "Final Acceptance";
+    const secWork = locale === "vi" ? "Công việc đã thực hiện" : locale === "ja" ? "実施内容" : "Work Completed";
+    const secFiles = locale === "vi" ? "File đã thay đổi" : locale === "ja" ? "変更ファイル" : "Changed Files";
+    const secVerify = locale === "vi" ? "Kết quả kiểm chứng" : locale === "ja" ? "検証結果" : "Verification";
+    const secNotes = locale === "vi" ? "Lưu ý / Rủi ro / Vấn đề" : locale === "ja" ? "リスク・課題・メモ" : "Risks, Issues & Notes";
+
+    return `
+      <div class="h-report-wrap">
+        <div class="h-report-head">
+          <span class="h-report-pill is-${escapeHtml(rep.outcome)}">${escapeHtml(statusLabel)}</span>
+          <span class="h-report-meta">${escapeHtml(`${durLabel} · ${formatShortTokens(run.usage.totalTokens)} tok`)}</span>
+          <div class="h-insp-btns">
+            <button type="button" class="h-insp-btn" data-h-copy-report>${escapeHtml(copyLabel)}</button>
+            ${rep.markdownPath ? `<button type="button" class="h-insp-btn" data-h-open-file="report.md" data-h-run-id="${escapeHtml(run.runId)}">report.md</button>` : ""}
+          </div>
+        </div>
+        <div class="h-report-body">
+          <div class="h-report-headline">${escapeHtml(rep.headline)}</div>
+          ${
+            rep.rootCauseOrAnalysis
+              ? `<section class="h-report-sec">
+                  <div class="h-report-sec-title">${escapeHtml(secAnalysis)}</div>
+                  <div class="h-report-text">${escapeHtml(rep.rootCauseOrAnalysis)}</div>
+                </section>`
+              : ""
+          }
+          ${
+            rep.acceptanceSummary || rep.intentCheck
+              ? `<section class="h-report-sec">
+                  <div class="h-report-sec-title">${escapeHtml(secAccept)}</div>
+                  ${rep.acceptanceSummary ? `<div class="h-report-text">${escapeHtml(rep.acceptanceSummary)}</div>` : ""}
+                  ${rep.intentCheck ? `<div class="h-report-sub">${escapeHtml(`Intent: ${rep.intentCheck}`)}</div>` : ""}
+                </section>`
+              : ""
+          }
+          <section class="h-report-sec">
+            <div class="h-report-sec-title">${escapeHtml(`${secWork} (${rep.workDone.length})`)}</div>
+            ${
+              rep.workDone.length === 0
+                ? `<div class="h-insp-empty">${escapeHtml(locale === "vi" ? "Không có tác vụ code nào được tạo." : locale === "ja" ? "コードタスクはありません。" : "No code tasks were scheduled.")}</div>`
+                : `<div class="h-report-tasks">${rep.workDone
+                    .map(
+                      (w) => `<div class="h-report-task st-${escapeHtml(nodeStatusClass(w.status === "completed" ? "completed" : w.status === "failed" || w.status === "blocked" ? "failed" : w.status === "running" ? "running" : "pending"))}">
+                        <div class="h-report-task-head">
+                          <span class="h-node-tag">${escapeHtml(w.taskId)}</span>
+                          <span class="h-report-task-title">${escapeHtml(w.title)}</span>
+                          <span class="h-report-task-st">${escapeHtml(w.status)}</span>
+                        </div>
+                        ${w.summary ? `<div class="h-report-text">${escapeHtml(w.summary)}</div>` : ""}
+                        ${w.error ? `<div class="h-report-err">${escapeHtml(w.error)}</div>` : ""}
+                        ${w.changedFiles.length > 0 ? `<div class="h-report-task-files">${escapeHtml(w.changedFiles.join(", "))}</div>` : ""}
+                      </div>`
+                    )
+                    .join("")}</div>`
+            }
+          </section>
+          <section class="h-report-sec">
+            <div class="h-report-sec-title">${escapeHtml(`${secFiles} (${rep.changedFiles.length})`)}</div>
+            ${
+              rep.changedFiles.length === 0
+                ? `<div class="h-insp-empty">-</div>`
+                : `<div class="h-report-files">${rep.changedFiles.map((f) => `<span class="h-report-file">${escapeHtml(f)}</span>`).join("")}</div>`
+            }
+          </section>
+          <section class="h-report-sec">
+            <div class="h-report-sec-title">${escapeHtml(`${secVerify} (${rep.verification.passed}/${rep.verification.total})`)}</div>
+            ${
+              rep.verification.total > 0
+                ? `<div class="h-insp-evidence">${(run.evidence || [])
+                    .map(
+                      (ev) => `<span class="h-ev-pill ${ev.passed ? "is-pass" : "is-fail"}" title="${escapeHtml(`${ev.acId}: ${ev.outputSummary}`)}">${escapeHtml(ev.acId)} ${ev.passed ? "✓" : "✕"}</span>`
+                    )
+                    .join("")}</div>`
+                : `<div class="h-insp-empty">-</div>`
+            }
+            ${
+              rep.verification.failedItems.length > 0
+                ? `<div class="h-report-tasks">${rep.verification.failedItems
+                    .map((fi) => `<div class="h-report-err">[${escapeHtml(fi.acId)}] (exit=${fi.exitCode ?? 1}): ${escapeHtml(fi.summary)}</div>`)
+                    .join("")}</div>`
+                : ""
+            }
+          </section>
+          ${
+            rep.issuesAndNotes.length > 0
+              ? `<section class="h-report-sec">
+                  <div class="h-report-sec-title">${escapeHtml(`${secNotes} (${rep.issuesAndNotes.length})`)}</div>
+                  <div class="h-report-notes">${rep.issuesAndNotes.map((n) => `<div class="h-report-note">• ${escapeHtml(n)}</div>`).join("")}</div>
+                </section>`
+              : ""
+          }
+        </div>
       </div>`;
   }
 
@@ -1552,8 +1698,11 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
 
     const host = ensureCardMounted();
     const isNewRun = Boolean(run && run.runId !== lastRunIdRendered);
-    if (run && isNewRun) {
+    if (!run) {
+      subView = "graph";
+    } else if (isNewRun) {
       lastRunIdRendered = run.runId;
+      subView = "graph";
       selectedNodeId = null;
       consoleFilter = "ALL";
     }
@@ -1850,6 +1999,17 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
                 <span class="h-err-bar-msg" title="${escapeHtml(errReason)}">${escapeHtml(errReason)}</span>
                 <button type="button" class="h-btn-resume" data-h-resume="${escapeHtml(run.runId)}">${SVG.play} ${escapeHtml(t(locale, "harnessResumeBtn").replace(/^▶\s*/, ""))}</button>
               </div>`
+            : !running && run.stage === "COMPLETED" && subView === "graph"
+            ? (() => {
+                const rep = buildRunReportSummary(run, locale);
+                const viewRepLbl = locale === "vi" ? "Xem báo cáo" : locale === "ja" ? "レポートを見る" : "View report";
+                return `<div class="h-done-bar">
+                  <span class="h-done-bar-ico">${SVG.check}</span>
+                  <span class="h-done-bar-msg" title="${escapeHtml(rep.headline)}">${escapeHtml(rep.headline)}</span>
+                  <button type="button" class="h-btn-report" data-h-open-report>${escapeHtml(viewRepLbl)}</button>
+                  ${rep.markdownPath ? `<button type="button" class="h-insp-btn" data-h-open-file="report.md" data-h-run-id="${escapeHtml(run.runId)}">report.md</button>` : ""}
+                </div>`;
+              })()
             : ""
         }
         ${
@@ -1879,6 +2039,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
             </div>
           </div>
           ${buildInspectorHtml(run, locale, running)}`
+            : subView === "report"
+            ? buildReportViewHtml(run, locale, running)
             : buildConsoleHtml(run, locale)
         }
       `;
@@ -1893,6 +2055,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       : true;
     const prevInspBodyEl = host.querySelector<HTMLElement>(".h-insp-body");
     const prevInspBodyScrollTop = prevInspBodyEl ? prevInspBodyEl.scrollTop : 0;
+    const prevReportBodyEl = host.querySelector<HTMLElement>(".h-report-body");
+    const prevReportBodyScrollTop = prevReportBodyEl ? prevReportBodyEl.scrollTop : 0;
     const prevTimelineScrollTop = deps.timeline.scrollTop;
 
     host.innerHTML = `
@@ -1917,6 +2081,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           : prevConsoleScrollTop;
       }
       if (renderedInspBodyEl) renderedInspBodyEl.scrollTop = prevInspBodyScrollTop;
+      const nextReportBodyEl = host.querySelector<HTMLElement>(".h-report-body");
+      if (nextReportBodyEl) nextReportBodyEl.scrollTop = prevReportBodyScrollTop;
       deps.timeline.scrollTop = prevTimelineScrollTop;
     } else {
       inspUserPickedTab = false;
@@ -1952,33 +2118,31 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       const errItems = Array.from(host.querySelectorAll<HTMLElement>(".h-insp-err-item"));
       const text = errItems.map((el) => (el.textContent || "").replace(/^•\s*/, "")).join("\n");
       if (!text) return;
-      const applyCopiedState = () => {
+      copyTextWithFallback(text, () => {
         const curLocale = deps.getLocale();
         const resetLabel = curLocale === "ja" ? "コピー" : "Copy";
         btn.textContent = curLocale === "vi" ? "Đã copy" : curLocale === "ja" ? "コピー済" : "Copied";
         window.setTimeout(() => {
           if (btn.isConnected) btn.textContent = resetLabel;
         }, 1200);
-      };
-      const fallbackCopy = (value: string) => {
-        const ta = document.createElement("textarea");
-        ta.value = value;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        try {
-          document.execCommand("copy");
-          applyCopiedState();
-        } finally {
-          ta.remove();
-        }
-      };
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        navigator.clipboard.writeText(text).then(applyCopiedState).catch(() => fallbackCopy(text));
-      } else {
-        fallbackCopy(text);
-      }
+      });
+    });
+    host.querySelector<HTMLButtonElement>("[data-h-open-report]")?.addEventListener("click", () => {
+      subView = "report";
+      render();
+    });
+    host.querySelector<HTMLButtonElement>("[data-h-copy-report]")?.addEventListener("click", (ev) => {
+      const btn = ev.currentTarget as HTMLButtonElement;
+      if (!run) return;
+      const md = formatInlineReportMarkdown(run, deps.getLocale());
+      copyTextWithFallback(md, () => {
+        const curLocale = deps.getLocale();
+        const resetLabel = curLocale === "ja" ? "コピー" : "Copy";
+        btn.textContent = curLocale === "vi" ? "Đã copy" : curLocale === "ja" ? "コピー済" : "Copied";
+        window.setTimeout(() => {
+          if (btn.isConnected) btn.textContent = resetLabel;
+        }, 1200);
+      });
     });
     host.querySelector<HTMLElement>("[data-h-insp-resize]")?.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
@@ -2099,7 +2263,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     showNotice,
     rerender: render,
     getTopBarState: () => lastTopBarState,
-    setSubView: (next: "graph" | "console") => {
+    setSubView: (next: "graph" | "report" | "console") => {
       subView = next;
       render();
       if (next === "console") {
