@@ -8,7 +8,8 @@ description: 'Quy tắc thực thi cho CLI worker chạy song song trên cùng 1
 ## Ranh giới bắt buộc
 - **Khi chạy wave song song** (nhiều worker cùng lúc):
   - Chỉ tạo/sửa file nằm trong `ownedPaths` được giao. **Tuyệt đối không sửa** `forbiddenPaths` hoặc `sharedFiles` không thuộc quyền.
-  - Không chạy lệnh ghi file bằng shell (`Set-Content`, `Out-File`, redirection `>`, `rm -rf`). Dùng `write_file`/`edit_file`.
+  - Không chạy lệnh ghi/sửa file bằng shell (`Set-Content`, `Out-File`, redirection `>`, `rm -rf`). Dùng `write_file`/`edit_file`.
+  - Nếu task cần xóa file và quyền **DELETE** đang bật, chỉ được chạy `Remove-Item -LiteralPath 'rel/path1','rel/path2'` (hoặc `rm` / `git rm`) với **đường dẫn literal tường minh nằm trong `ownedPaths`** (cấm biến `$var`, wildcard `*`, `-Recurse`). Nếu **DELETE** đang tắt, không tự chạy lệnh xóa mà báo `NEEDS_COORDINATOR`.
   - Không chạy global build/install đồng thời; chỉ chạy `doneCheck` phạm vi hẹp nếu được cho phép.
 - **Khi prompt ghi rõ `Full workspace allowed (running solo)`** (chỉ có 1 worker đang chạy):
   - Được phép tạo/sửa mọi file không phải secret bên trong workspace, bao gồm tải/ghi asset nhị phân (`.ttf`, `.png`, `.pdf`, ...) bằng PowerShell (`New-Item`, `Invoke-WebRequest -OutFile`) hoặc Node script.

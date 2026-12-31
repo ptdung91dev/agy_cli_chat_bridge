@@ -7,7 +7,10 @@ const path = require("node:path");
 const DEFAULT_POLICY = {
   allowWorkspaceFiles: true,
   allowOutsideWorkspaceFiles: false,
+  allowFileEdit: true,
+  allowFileDelete: false,
   dbAccessMode: "readonly",
+  turboNoQuestion: false,
 };
 
 // Mutating ORM commands (Prisma push/migrate/execute/seed, Drizzle, TypeORM, Sequelize, etc.)
@@ -19,12 +22,26 @@ const ORM_MUTATING_REGEX =
 const SQL_MUTATING_REGEX =
   /\b(?:delete\s+from|insert\s+into|update\s+(?!set\b)\S+\s+set|drop\s+(?:table|database|schema|index|view)|truncate\s+(?:table\s+)?\S+|alter\s+(?:table|database|schema)|create\s+(?:table|database|schema|index))\b/i;
 
-const SHELL_WRITE_REGEX =
-  /(?:^|[\s;|&(`])(?:set-content|add-content|clear-content|out-file|new-item|remove-item|rename-item|copy-item|move-item|tee-object|rm\s+-rf|del\s+\/)\b|(?:^|[;|&(`\r\n]\s*)(?:sc|ac|ni|ri|rm|del|erase|cp|mv|ren|rd|rmdir|md|mkdir|clc|rni|tee)\s+|\b(?:invoke-webrequest|iwr|invoke-restmethod|irm)\b[^\r\n;|&]*\s+-outf(?:i(?:l(?:e)?)?)?(?:\s|:|=)|\bcurl(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output(?:\s|=)|-o(?!\s|$)\S+|-o(?:\s|=))|\bwget(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output-document(?:\s|=)|-O(?!\s|$)\S+|-O(?:\s|=))|\[(?:system\.)?io\.file\]::(?:write|append|delete|move|copy|create)|\bgit\s+(?:checkout\s+--|restore\b|reset\s+--hard|clean\s+-[a-z]*f|apply\b|rm\b|mv\b|stash\s+(?:pop|drop|apply)\b)|(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>])|\/dev\/null(?=$|[\s;|&)>])|nul(?=$|[\s;|&)>]))[^\s&|>]+/i;
-const INLINE_NODE_WRITE_REGEX =
-  /(?:\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdir|rmdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|mkdir|mkdirSync|truncate|truncateSync|chmod|chmodSync|symlink|symlinkSync|createWriteStream|writeSync|openSync)\b|(?:\b(?:fs\.promises|fs|fsp)|require\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)(?:\.promises)?)\.(?:rm|cp|write)\s*\()/i;
-const INLINE_PYTHON_WRITE_REGEX =
-  /\b(?:open\s*\([^)]*['"][wax+]|os\.(?:remove|unlink|rename|replace|makedirs|mkdir|rmdir)|shutil\.(?:rmtree|move|copy\w*)|\.write_(?:text|bytes)\s*\()/i;
+// Action-classified shell/inline mutation patterns (EDIT vs DELETE; READ is always allowed)
+const SHELL_DELETE_REGEX =
+  /(?:^|[\s;|&(`{])(?:remove-item|rename-item|move-item|rm\s+-rf|del\s+\/)\b|(?:^|[;|&(`{\r\n]\s*)(?:ri|rm|del|erase|mv|ren|rd|rmdir|rni)\s+|\[(?:system\.)?io\.file\]::(?:delete|move)|\bgit\s+(?:checkout\s+--|restore\b|reset\s+--hard|clean\s+-[a-z]*f|rm\b|mv\b|stash\s+drop\b)/i;
+const SHELL_EDIT_REGEX =
+  /(?:^|[\s;|&(`{])(?:set-content|add-content|clear-content|out-file|new-item|copy-item|tee-object)\b|(?:^|[;|&(`{\r\n]\s*)(?:sc|ac|ni|cp|md|mkdir|clc|tee)\s+|\b(?:invoke-webrequest|iwr|invoke-restmethod|irm)\b[^\r\n;|&]*\s+-outf(?:i(?:l(?:e)?)?)?(?:\s|:|=)|\bcurl(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output(?:\s|=)|-o(?!\s|$)\S+|-o(?:\s|=))|\bwget(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output-document(?:\s|=)|-O(?!\s|$)\S+|-O(?:\s|=))|\[(?:system\.)?io\.file\]::(?:write|append|copy|create)|\bgit\s+(?:apply\b|stash\s+(?:pop|apply)\b)|(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>])|\/dev\/null(?=$|[\s;|&)>])|nul(?=$|[\s;|&)>]))[^\s&|>]+/i;
+
+const INLINE_NODE_DELETE_REGEX =
+  /(?:\b(?:unlink|unlinkSync|rmSync|rmdir|rmdirSync|rename|renameSync)\b|(?:\b(?:fs\.promises|fs|fsp)|require\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)(?:\.promises)?)\.rm\s*\()/i;
+const INLINE_NODE_EDIT_REGEX =
+  /(?:\b(?:writeFile|writeFileSync|appendFile|appendFileSync|copyFile|copyFileSync|cpSync|mkdir|mkdirSync|truncate|truncateSync|chmod|chmodSync|symlink|symlinkSync|createWriteStream|writeSync|openSync)\b|(?:\b(?:fs\.promises|fs|fsp)|require\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)(?:\.promises)?)\.(?:cp|write)\s*\()/i;
+
+const INLINE_PYTHON_DELETE_REGEX =
+  /\b(?:os\.(?:remove|unlink|rename|replace|rmdir)|shutil\.(?:rmtree|move))\b/i;
+const INLINE_PYTHON_EDIT_REGEX =
+  /\b(?:open\s*\([^)]*['"][wax+]|os\.makedirs|os\.mkdir|shutil\.copy\w*|\.write_(?:text|bytes)\s*\()/i;
+
+const NESTED_SHELL_DELETE_REGEX =
+  /(?:^|[\s;|&('"`:])(?:remove-item|rename-item|move-item|rm\s+-rf|del\s+\/)\b|(?:^|[\s;|&('"`:])(?:ri|rm|del|erase|mv|ren|rd|rmdir|rni)\s+|\[(?:system\.)?io\.file\]::(?:delete|move)|\bgit\s+(?:checkout\s+--|restore\b|reset\s+--hard|clean\s+-[a-z]*f|rm\b|mv\b|stash\s+drop\b)/i;
+const NESTED_SHELL_EDIT_REGEX =
+  /(?:^|[\s;|&('"`:])(?:set-content|add-content|clear-content|out-file|new-item|copy-item|tee-object)\b|(?:^|[\s;|&('"`:])(?:sc|ac|ni|cp|md|mkdir|clc|tee)\s+|\b(?:invoke-webrequest|iwr|invoke-restmethod|irm)\b[^\r\n;|&]*\s+-outf(?:i(?:l(?:e)?)?)?(?:\s|:|=)|\bcurl(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output(?:\s|=)|-o(?!\s|$)\S+|-o(?:\s|=))|\bwget(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output-document(?:\s|=)|-O(?!\s|$)\S+|-O(?:\s|=))|\[(?:system\.)?io\.file\]::(?:write|append|copy|create)|\bgit\s+(?:apply\b|stash\s+(?:pop|apply)\b)|(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>"'])|\/dev\/null(?=$|[\s;|&)>"'])|nul(?=$|[\s;|&)>"']))[^\s&|>"']+/i;
 const NESTED_SHELL_WRAPPER_REGEX =
   /(?:^|[\s;|&(])(?:(?:powershell|pwsh)(?:\.exe)?\b[^\r\n;|&]*\s+(?:-c|-command)\b|cmd(?:\.exe)?\b[^\r\n;|&]*\s+\/[ck]\b|(?:bash|sh)(?:\.exe)?\b[^\r\n;|&]*\s+-c\b)/i;
 const ENCODED_SHELL_REGEX =
@@ -156,7 +173,38 @@ function loadPolicy(workspaceRoot) {
       typeof raw.allowOutsideWorkspaceFiles === "boolean"
         ? raw.allowOutsideWorkspaceFiles
         : DEFAULT_POLICY.allowOutsideWorkspaceFiles,
+    allowFileEdit:
+      typeof raw.allowFileEdit === "boolean"
+        ? raw.allowFileEdit
+        : DEFAULT_POLICY.allowFileEdit,
+    allowFileDelete:
+      typeof raw.allowFileDelete === "boolean"
+        ? raw.allowFileDelete
+        : DEFAULT_POLICY.allowFileDelete,
     dbAccessMode: raw.dbAccessMode === "readwrite" ? "readwrite" : "readonly",
+    turboNoQuestion:
+      typeof raw.turboNoQuestion === "boolean"
+        ? raw.turboNoQuestion
+        : DEFAULT_POLICY.turboNoQuestion,
+  };
+}
+
+function resolveEffectivePolicy(policy) {
+  const turbo = policy && policy.turboNoQuestion === true;
+  const workspaceScope = turbo ? true : policy.allowWorkspaceFiles !== false;
+  const outsideScope = turbo ? true : policy.allowOutsideWorkspaceFiles === true;
+  const allowEdit = policy.allowFileEdit !== false;
+  const allowDelete = policy.allowFileDelete === true;
+  return {
+    read: true,
+    workspaceScope,
+    outsideScope,
+    allowEdit,
+    allowDelete,
+    workspaceEdit: workspaceScope && allowEdit,
+    workspaceDelete: workspaceScope && allowDelete,
+    outsideEdit: outsideScope && allowEdit,
+    outsideDelete: outsideScope && allowDelete,
   };
 }
 
@@ -164,9 +212,9 @@ function resolveWorkspaceRoot(ev) {
   const cwd = ev && typeof ev.cwd === "string" && ev.cwd.trim() ? path.resolve(ev.cwd.trim()) : "";
   const wsPath =
     ev &&
-    Array.isArray(ev.workspacePaths) &&
-    ev.workspacePaths.length > 0 &&
-    String(ev.workspacePaths[0] || "").trim()
+      Array.isArray(ev.workspacePaths) &&
+      ev.workspacePaths.length > 0 &&
+      String(ev.workspacePaths[0] || "").trim()
       ? path.resolve(String(ev.workspacePaths[0]).trim())
       : "";
   const hasRunDir = (dir) => {
@@ -298,28 +346,276 @@ function stripQuotedStrings(cmd) {
   return out;
 }
 
-function isInlineNodeWrite(cmd) {
-  const nodeWrite =
-    /(?:^|[\s;|&(])node(?:\.exe)?(?:\s+[^\r\n;|&]*?)?\s+(?:-[ep]|--eval|--print)\b/i.test(cmd) &&
-    INLINE_NODE_WRITE_REGEX.test(cmd);
-  const pythonWrite =
-    /(?:^|[\s;|&(])python(?:\d+(?:\.\d+)*)?(?:\.exe)?(?:\s+[^\r\n;|&]*?)?\s+-c\b/i.test(cmd) &&
-    INLINE_PYTHON_WRITE_REGEX.test(cmd);
-  return nodeWrite || pythonWrite;
+function classifyCommandOps(cmd) {
+  const unquoted = stripQuotedStrings(cmd);
+  const nodePrefix =
+    /(?:^|[\s;|&(])node(?:\.exe)?(?:\s+[^\r\n;|&]*?)?\s+(?:-[ep]|--eval|--print)\b/i.test(cmd);
+  const pyPrefix =
+    /(?:^|[\s;|&(])python(?:\d+(?:\.\d+)*)?(?:\.exe)?(?:\s+[^\r\n;|&]*?)?\s+-c\b/i.test(cmd);
+  const hasNestedWrapper = NESTED_SHELL_WRAPPER_REGEX.test(cmd);
+
+  const inlineEdit =
+    (nodePrefix && INLINE_NODE_EDIT_REGEX.test(cmd)) ||
+    (pyPrefix && INLINE_PYTHON_EDIT_REGEX.test(cmd));
+  const inlineDelete =
+    (nodePrefix && INLINE_NODE_DELETE_REGEX.test(cmd)) ||
+    (pyPrefix && INLINE_PYTHON_DELETE_REGEX.test(cmd));
+
+  const nestedEdit =
+    ENCODED_SHELL_REGEX.test(cmd) ||
+    (hasNestedWrapper &&
+      (SHELL_EDIT_REGEX.test(cmd) ||
+        NESTED_SHELL_EDIT_REGEX.test(cmd) ||
+        INLINE_NODE_EDIT_REGEX.test(cmd) ||
+        INLINE_PYTHON_EDIT_REGEX.test(cmd)));
+  const nestedDelete =
+    hasNestedWrapper &&
+    (SHELL_DELETE_REGEX.test(cmd) ||
+      NESTED_SHELL_DELETE_REGEX.test(cmd) ||
+      INLINE_NODE_DELETE_REGEX.test(cmd) ||
+      INLINE_PYTHON_DELETE_REGEX.test(cmd));
+
+  const shellEdit = SHELL_EDIT_REGEX.test(unquoted);
+  const shellDelete = SHELL_DELETE_REGEX.test(unquoted);
+
+  const hasEditOp = shellEdit || inlineEdit || nestedEdit;
+  const hasDeleteOp = shellDelete || inlineDelete || nestedDelete;
+
+  return {
+    unquoted,
+    shellEdit,
+    shellDelete,
+    inlineEdit,
+    inlineDelete,
+    nestedEdit,
+    nestedDelete,
+    hasEditOp,
+    hasDeleteOp,
+    hasAnyMutatingOp: hasEditOp || hasDeleteOp,
+  };
 }
 
-const NESTED_SHELL_WRITE_REGEX =
-  /(?:^|[\s;|&('"`:])(?:set-content|add-content|clear-content|out-file|new-item|remove-item|rename-item|copy-item|move-item|tee-object|rm\s+-rf|del\s+\/)\b|(?:^|[\s;|&('"`:])(?:sc|ac|ni|ri|rm|del|erase|cp|mv|ren|rd|rmdir|md|mkdir|clc|rni|tee)\s+|\b(?:invoke-webrequest|iwr|invoke-restmethod|irm)\b[^\r\n;|&]*\s+-outf(?:i(?:l(?:e)?)?)?(?:\s|:|=)|\bcurl(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output(?:\s|=)|-o(?!\s|$)\S+|-o(?:\s|=))|\bwget(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output-document(?:\s|=)|-O(?!\s|$)\S+|-O(?:\s|=))|\[(?:system\.)?io\.file\]::(?:write|append|delete|move|copy|create)|\bgit\s+(?:checkout\s+--|restore\b|reset\s+--hard|clean\s+-[a-z]*f|apply\b|rm\b|mv\b|stash\s+(?:pop|drop|apply)\b)|(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>"'])|\/dev\/null(?=$|[\s;|&)>"'])|nul(?=$|[\s;|&)>"']))[^\s&|>"']+/i;
+/**
+ * Split literal top-level command segments (`;`, `&&`) outside quotes and extract
+ * explicit literal file paths for Harness delete commands (`Remove-Item`, `ri`, `rm`, `del`, `erase`, `git rm`).
+ * Rejects variables (`$var`, `%var%`), wildcards (`*`, `?`), recursive flags (`-Recurse`, `-r`, `/s`),
+ * subexpressions, pipes, and redirections so delete scope is 100% auditable against `lease.ownedPaths`.
+ */
+function validateHarnessLiteralDeleteCommand(cmd, workspaceRoot, baseCwd, lease, effectiveOutside) {
+  const unquoted = stripQuotedStrings(cmd);
+  if (/[\r\n`|><]|\$\(/.test(unquoted)) {
+    return {
+      ok: false,
+      reason:
+        "HARNESS_GUARD: Delete inside Harness tasks must use simple literal paths without pipelines, redirection, or subexpressions (e.g. Remove-Item -LiteralPath 'path/a','path/b').",
+    };
+  }
 
-function isNestedShellWrite(cmd) {
-  if (ENCODED_SHELL_REGEX.test(cmd)) return true;
-  if (!NESTED_SHELL_WRAPPER_REGEX.test(cmd)) return false;
-  return (
-    SHELL_WRITE_REGEX.test(cmd) ||
-    NESTED_SHELL_WRITE_REGEX.test(cmd) ||
-    INLINE_NODE_WRITE_REGEX.test(cmd) ||
-    INLINE_PYTHON_WRITE_REGEX.test(cmd)
-  );
+  // Split by `;` or `&&` outside quotes
+  const segments = [];
+  let cur = "";
+  let inS = false;
+  let inD = false;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (ch === "'" && !inD) {
+      inS = !inS;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' && !inS) {
+      inD = !inD;
+      cur += ch;
+      continue;
+    }
+    if (!inS && !inD) {
+      if (ch === ";") {
+        segments.push(cur.trim());
+        cur = "";
+        continue;
+      }
+      if (ch === "&" && cmd[i + 1] === "&") {
+        segments.push(cur.trim());
+        cur = "";
+        i++;
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+
+  const targets = [];
+  for (const seg of segments) {
+    if (!seg) continue;
+    // Allow harmless echo / Test-Path status checks alongside literal deletes
+    if (/^(?:write-host|write-output|echo|test-path|git\s+status)\b/i.test(seg) && !SHELL_DELETE_REGEX.test(stripQuotedStrings(seg))) {
+      continue;
+    }
+    // Parse tokens respecting quotes and comma-separated PowerShell path lists
+    const rawTokens = [];
+    const tokRe = /"([^"]*)"|'([^']*)'|([^\s,]+)/g;
+    let m;
+    while ((m = tokRe.exec(seg)) !== null) {
+      rawTokens.push({
+        value: m[1] ?? m[2] ?? m[3] ?? "",
+        quoted: m[1] !== undefined || m[2] !== undefined,
+      });
+    }
+    if (rawTokens.length < 2) {
+      return {
+        ok: false,
+        reason: "HARNESS_GUARD: Delete command in Harness task must specify explicit file paths.",
+      };
+    }
+
+    let head = rawTokens[0].value.toLowerCase();
+    let startIdx = 1;
+    if (head === "git" && rawTokens[1] && rawTokens[1].value.toLowerCase() === "rm") {
+      head = "git rm";
+      startIdx = 2;
+    }
+    if (!["remove-item", "ri", "rm", "del", "erase", "git rm"].includes(head)) {
+      return {
+        ok: false,
+        reason:
+          "HARNESS_GUARD: Shell write/delete in Harness tasks only permits explicit literal Remove-Item/rm/del/git rm on assigned ownedPaths.",
+      };
+    }
+
+    const segTargets = [];
+    for (let idx = startIdx; idx < rawTokens.length; idx++) {
+      const tok = rawTokens[idx];
+      const val = tok.value.trim();
+      if (!val || val === ",") continue;
+
+      if (!tok.quoted && (val.startsWith("-") || /^\/[a-z]+$/i.test(val))) {
+        const lowerFlag = val.toLowerCase();
+        if (
+          lowerFlag === "-r" ||
+          lowerFlag === "-rf" ||
+          lowerFlag === "-fr" ||
+          lowerFlag === "-recurse" ||
+          lowerFlag === "/s"
+        ) {
+          return {
+            ok: false,
+            reason:
+              "HARNESS_GUARD: Recursive delete flags (-Recurse / -r / /s) are blocked in Harness tasks. List explicit file paths instead.",
+          };
+        }
+        if (lowerFlag.startsWith("-erroraction:") || lowerFlag.startsWith("-ea:")) {
+          continue;
+        }
+        if (lowerFlag === "-erroraction" || lowerFlag === "-ea") {
+          idx++; // skip enum value
+          continue;
+        }
+        if (
+          [
+            "-literalpath",
+            "-path",
+            "-force",
+            "-force:$true",
+            "-force:$false",
+            "-f",
+            "-v",
+            "-verbose",
+            "-confirm:$false",
+            "-whatif:$false",
+            "--force",
+            "--",
+            "/f",
+            "/q",
+          ].includes(lowerFlag)
+        ) {
+          continue;
+        }
+        return {
+          ok: false,
+          reason: `HARNESS_GUARD: Unsupported delete flag '${val}' in Harness task.`,
+        };
+      }
+
+      if (/[*?`]|\$[a-z_{(:]|%[a-z0-9_]+%/i.test(val)) {
+        return {
+          ok: false,
+          reason:
+            "HARNESS_GUARD: Wildcards and shell variables ($var) are blocked in Harness delete commands. Specify explicit literal paths matching ownedPaths.",
+        };
+      }
+
+      segTargets.push(val);
+    }
+
+    if (segTargets.length === 0) {
+      return {
+        ok: false,
+        reason: "HARNESS_GUARD: Delete command in Harness task must include at least one explicit file path.",
+      };
+    }
+    targets.push(...segTargets);
+  }
+
+  if (targets.length === 0) {
+    return {
+      ok: false,
+      reason: "HARNESS_GUARD: Delete command in Harness task has no verifiable target paths.",
+    };
+  }
+
+  for (const target of targets) {
+    if (SECRET_PATH_REGEX.test(target)) {
+      return {
+        ok: false,
+        reason: `Protected secret/environment file '${target}' cannot be deleted.`,
+      };
+    }
+    const check = isInsideWorkspace(workspaceRoot, target, baseCwd);
+    if (!check.inside) {
+      return {
+        ok: false,
+        reason: `HARNESS_GUARD: Deleting outside workspace ('${target}') is outside the assigned scope for '${lease.taskId}'.`,
+      };
+    }
+    if (!check.rel || check.rel === ".") {
+      return {
+        ok: false,
+        reason: "HARNESS_GUARD: Deleting the workspace root directory is never allowed.",
+      };
+    }
+    if (
+      CONTROL_PLANE_PATH_REGEX.test(check.rel) ||
+      (check.realRel && CONTROL_PLANE_PATH_REGEX.test(check.realRel)) ||
+      SECRET_PATH_REGEX.test(check.rel) ||
+      (check.realRel && SECRET_PATH_REGEX.test(check.realRel))
+    ) {
+      return {
+        ok: false,
+        reason: `HARNESS_GUARD: Protected/control-plane path '${check.rel}' cannot be deleted.`,
+      };
+    }
+    if (
+      matchesAnyGlob(check.rel, lease.forbiddenPaths || []) ||
+      (check.realRel && matchesAnyGlob(check.realRel, lease.forbiddenPaths || []))
+    ) {
+      return {
+        ok: false,
+        reason: `Path '${check.rel}' is reserved for another task during parallel execution.`,
+      };
+    }
+    if (
+      !matchesAnyGlob(check.rel, lease.ownedPaths || []) ||
+      (check.realRel && !matchesAnyGlob(check.realRel, lease.ownedPaths || []))
+    ) {
+      return {
+        ok: false,
+        reason: `Path '${check.rel}' is outside the assigned delete scope for '${lease.taskId}'.`,
+      };
+    }
+  }
+
+  return { ok: true, targets };
 }
 
 function isCommandAllowedByLease(cmd, lease) {
@@ -418,9 +714,9 @@ function hasOutsideWorkspacePathToken(cmd, workspaceRoot, baseCwd) {
 function handleCommandCheck(commandLine, policy, inHarnessLease, workspaceRoot, lease, baseCwd) {
   const cmd = String(commandLine || "").trim();
   if (!cmd) return;
-  const unquoted = stripQuotedStrings(cmd);
-  const nestedWrite = isNestedShellWrite(cmd);
-  const hasWriteOp = SHELL_WRITE_REGEX.test(unquoted) || isInlineNodeWrite(cmd) || nestedWrite;
+  const eff = resolveEffectivePolicy(policy);
+  const ops = classifyCommandOps(cmd);
+  const hasMutatingOp = ops.hasAnyMutatingOp;
 
   // Always block encoded PowerShell and dynamic Invoke-Expression/iex regardless of DB mode or lease scope
   if (ENCODED_SHELL_REGEX.test(cmd)) {
@@ -440,40 +736,58 @@ function handleCommandCheck(commandLine, policy, inHarnessLease, workspaceRoot, 
     }
   }
 
-  // Always protect secret files and outside-workspace targets for mutating shell/node commands,
-  // even when running under a solo workspace-wide lease.
-  if (hasWriteOp) {
+  // Enforce independent EDIT and DELETE permissions + scope rules whenever the shell command mutates files
+  if (hasMutatingOp) {
     if (SECRET_CMD_REGEX.test(cmd)) {
       deny("Protected secret/environment file cannot be modified via shell or inline script.");
     }
     if (lease && CONTROL_PLANE_CMD_REGEX.test(cmd)) {
       deny("HARNESS_GUARD: Harness control-plane files (.agy-run/ and .git/) cannot be modified via shell.");
     }
-    if ((!policy.allowOutsideWorkspaceFiles || lease) && workspaceRoot) {
-      const externalTarget = hasOutsideWorkspacePathToken(cmd, workspaceRoot, baseCwd);
-      if (externalTarget) {
+
+    const externalTarget =
+      workspaceRoot ? hasOutsideWorkspacePathToken(cmd, workspaceRoot, baseCwd) : null;
+    if (externalTarget) {
+      if (lease || !eff.outsideScope) {
         deny(
           lease
             ? `HARNESS_GUARD: Modifying files outside the workspace ('${externalTarget}') is not allowed inside Harness task '${lease.taskId}'.`
             : `Safety rule: Modifying files outside the workspace ('${externalTarget}') is disabled in Settings.`
         );
       }
+    } else if (!eff.workspaceScope) {
+      deny("Safety rule: File modifications inside the workspace are currently disabled in Settings.");
     }
-  }
 
-  // Enforce workspace file write policy when workspace writes are disabled
-  if (!policy.allowWorkspaceFiles && hasWriteOp) {
-    deny("Safety rule: File modifications inside the workspace are currently disabled in Settings.");
+    if (ops.hasEditOp && !eff.allowEdit) {
+      deny("Safety rule: File editing/creation (EDIT) is disabled in Settings. Enable EDIT in Permission Rules if intended.");
+    }
+    if (ops.hasDeleteOp && !eff.allowDelete) {
+      deny("Safety rule: File deletion/move (DELETE) is disabled in Settings. Enable DELETE in Permission Rules if intended.");
+    }
   }
 
   if (inHarnessLease && !isCommandAllowedByLease(cmd, lease)) {
-    if (lease && lease._synthetic && hasWriteOp) {
+    if (lease && lease._synthetic && hasMutatingOp) {
       deny(`HARNESS_GUARD: Shell write/delete operations are blocked during read-only stage '${lease.taskId}'.`);
     }
-    if (SHELL_WRITE_REGEX.test(unquoted) || nestedWrite) {
+    if (ops.hasDeleteOp && !ops.hasEditOp && eff.allowDelete && lease && !lease._synthetic) {
+      const literalDelete = validateHarnessLiteralDeleteCommand(
+        cmd,
+        workspaceRoot,
+        baseCwd,
+        lease,
+        eff.outsideScope
+      );
+      if (literalDelete.ok) {
+        return;
+      }
+      deny(literalDelete.reason);
+    }
+    if (ops.shellEdit || ops.shellDelete || ops.nestedEdit || ops.nestedDelete) {
       deny("HARNESS_GUARD: Shell write/delete operations are blocked inside Harness tasks. Use write_file/edit_file inside your assigned files.");
     }
-    if (isInlineNodeWrite(cmd)) {
+    if (ops.inlineEdit || ops.inlineDelete) {
       deny("HARNESS_GUARD: File-mutating node -e scripts are blocked inside Harness tasks. Use write_file/edit_file inside your assigned files.");
     }
   }
@@ -492,6 +806,7 @@ function handleFileWriteCheck(toolCall, workspaceRoot, policy, lease, allActiveL
     deny("Missing target path for file write tool.");
   }
 
+  const eff = resolveEffectivePolicy(policy);
   const check = isInsideWorkspace(workspaceRoot, rawPath, baseCwd);
 
   if (
@@ -510,6 +825,10 @@ function handleFileWriteCheck(toolCall, workspaceRoot, policy, lease, allActiveL
     deny(`HARNESS_GUARD: Harness control-plane path '${check.rel}' (.agy-run/ or .git/) cannot be modified.`);
   }
 
+  if (!eff.allowEdit) {
+    deny("Safety rule: File editing/creation (EDIT) is disabled in Settings. Enable EDIT in Permission Rules if intended.");
+  }
+
   if (!check.inside) {
     if (lease) {
       if (lease._synthetic) {
@@ -517,13 +836,13 @@ function handleFileWriteCheck(toolCall, workspaceRoot, policy, lease, allActiveL
       }
       deny(`Path '${rawPath}' is outside the assigned workspace scope for '${lease.taskId}'.`);
     }
-    if (!policy.allowOutsideWorkspaceFiles) {
+    if (!eff.outsideEdit) {
       deny(`Safety rule: Modifying files outside the workspace ('${rawPath}') is disabled in Settings.`);
     }
     return;
   }
 
-  if (!policy.allowWorkspaceFiles) {
+  if (!eff.workspaceEdit) {
     deny("Safety rule: Modifying files inside the workspace is disabled in Settings.");
   }
 
@@ -580,8 +899,8 @@ function main() {
       const allActiveLeases =
         leasesDoc && Array.isArray(leasesDoc.leases)
           ? leasesDoc.leases.filter(
-              (l) => isLeaseUnexpired(l, now) && isLeaseRunnerAlive(l, leasesDoc)
-            )
+            (l) => isLeaseUnexpired(l, now) && isLeaseRunnerAlive(l, leasesDoc)
+          )
           : [];
 
       const lease = envRun || leasesDoc ? findActiveLease(leasesDoc, ev) : null;

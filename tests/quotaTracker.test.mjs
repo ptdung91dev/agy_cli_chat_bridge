@@ -120,10 +120,19 @@ describe("QuotaTracker", () => {
     assert.equal(parsed.summary.geminiFiveHourPct, 72);
     assert.equal(parsed.summary.claudeWeeklyPct, 71);
     assert.equal(parsed.summary.claudeFiveHourPct, 95);
+    assert.equal(parsed.summary.geminiWeeklyResetAt, "2027-01-04T00:01:03Z");
+    assert.equal(parsed.summary.geminiFiveHourResetAt, "2026-12-29T21:23:20Z");
+    assert.equal(parsed.summary.claudeWeeklyResetAt, "2026-12-31T04:25:35Z");
+    assert.equal(parsed.summary.claudeFiveHourResetAt, undefined);
 
     const md = "### Session\n- Context: 19327 / 1048576 tokens (2%)\n### Quota\n- **Gemini Models** — Five Hour: 90% remaining, Weekly: 99% remaining";
     const tracker = new QuotaTracker();
     tracker.updateTierFromMeta("Google AI Ultra", "g1-ultra-lite-tier");
+    tracker.updateAgyUsage(tsv);
+    const afterFullReset = tracker.updateAgyUsage(
+      "Claude and GPT models\tFive Hour Limit Remaining\t100%\t"
+    );
+    assert.equal(afterFullReset.agyQuota.claudeFiveHourResetAt, undefined);
     const st = tracker.updateAgyUsage(md);
     assert.equal(st.about.tier, "Google AI Ultra");
     assert.equal(st.contextUsed, 19327);
@@ -132,5 +141,69 @@ describe("QuotaTracker", () => {
     assert.equal(st.agyQuota.geminiWeeklyPct, 99);
     assert.match(st.dailyLimitLabel, /90%/);
     assert.doesNotMatch(st.dailyLimitLabel, /[\u3040-\u30ff\u4e00-\u9faf]/);
+  });
+
+  it("tracks external Team AI usage, live context, and hydrates unfinished runs without double counting daily totals", async () => {
+    const { QuotaTracker } = await loadBundledModule("src/services/quotaTracker.ts");
+    let saved = { date: "", requests: 0, tokens: 0 };
+    const tracker = new QuotaTracker(
+      {
+        getDailyUsage: () => undefined,
+        saveDailyUsage: (d) => {
+          saved = d;
+        },
+      },
+      () => new Date("2026-12-31T10:00:00")
+    );
+
+    const afterExternal = tracker.recordExternalUsage({
+      inputTokens: 12000,
+      outputTokens: 3000,
+      cachedReadTokens: 8000,
+      thoughtTokens: 500,
+      totalTokens: 15000,
+      model: "gemini-helium-high",
+      latestContextTokens: 20000,
+    });
+    assert.equal(afterExternal.contextUsed, 20000);
+    assert.equal(afterExternal.sessionInputTokens, 12000);
+    assert.equal(afterExternal.sessionOutputTokens, 3000);
+    assert.equal(afterExternal.sessionCachedTokens, 8000);
+    assert.equal(afterExternal.sessionThoughtTokens, 500);
+    assert.equal(afterExternal.sessionRequests, 1);
+    assert.equal(afterExternal.dailyRequests, 1);
+    assert.equal(afterExternal.dailyTokens, 15000);
+    assert.equal(afterExternal.modelUsage.length, 1);
+    assert.equal(afterExternal.modelUsage[0].model, "gemini-helium-high");
+    assert.equal(saved.tokens, 15000);
+
+    // Fresh tracker simulating reload hydrates unfinished run into session counters only
+    const freshTracker = new QuotaTracker(
+      {
+        getDailyUsage: () => ({ date: "2026-12-31", requests: 2, tokens: 500000 }),
+        saveDailyUsage: () => {},
+      },
+      () => new Date("2026-12-31T10:05:00")
+    );
+    const hydrated = freshTracker.hydrateFromActiveRun({
+      usage: {
+        inputTokens: 400000,
+        outputTokens: 100000,
+        cachedReadTokens: 6900000,
+        thoughtTokens: 90000,
+        totalTokens: 7490000,
+      },
+      agents: [
+        { model: "gemini-4-neon-medium", tokensUsed: 150000, status: "completed" },
+        { model: "gemini-helium-high", tokensUsed: 350000, status: "completed" },
+      ],
+    });
+    assert.equal(hydrated.sessionInputTokens, 400000);
+    assert.equal(hydrated.sessionOutputTokens, 100000);
+    assert.equal(hydrated.sessionCachedTokens, 6900000);
+    assert.equal(hydrated.sessionRequests, 2);
+    assert.equal(hydrated.dailyRequests, 2);
+    assert.equal(hydrated.dailyTokens, 500000);
+    assert.equal(hydrated.modelUsage.length, 2);
   });
 });

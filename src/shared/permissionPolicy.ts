@@ -3,10 +3,14 @@ import type { ReplyLanguageMode } from "./types.js";
 export type DbAccessMode = "readonly" | "readwrite";
 
 export interface PermissionPolicy {
-  /** Allow creating/editing/deleting files and folders inside the current workspace. */
+  /** Allow creating/editing/deleting (per allowFileEdit/allowFileDelete) inside the current workspace when Turbo is off. */
   allowWorkspaceFiles: boolean;
-  /** Allow reading/modifying files and folders outside the current workspace. */
+  /** Allow operations outside the current workspace when Turbo is off. */
   allowOutsideWorkspaceFiles: boolean;
+  /** Independent toggle: allow creating and editing files/folders (default true). Read-only is always allowed. */
+  allowFileEdit?: boolean;
+  /** Independent toggle: allow deleting, moving, or renaming files/folders (default false). */
+  allowFileDelete?: boolean;
   /**
    * Database access mode across raw SQL and ORMs (Prisma, Drizzle, TypeORM, Sequelize, etc.).
    * - "readonly": allows read queries and non-mutating ORM codegen (e.g. `prisma generate`, `prisma validate`, `prisma format`, `SELECT`).
@@ -15,17 +19,31 @@ export interface PermissionPolicy {
   dbAccessMode: DbAccessMode;
   /** Non-tech friendly mode: pick the best approach for the project and execute directly without asking A-or-B technical questions. */
   doFirstAskLess?: boolean;
-  /** Turbo / YOLO mode: auto-approve all tools, commands, and Team AI steps without pausing for confirmation. */
+  /** Turbo / YOLO mode: auto-opens workspace + outside-workspace scopes, while still obeying independent EDIT/DELETE/DB settings. */
   turboNoQuestion?: boolean;
 }
 
 export const DEFAULT_PERMISSION_POLICY: PermissionPolicy = {
   allowWorkspaceFiles: true,
   allowOutsideWorkspaceFiles: false,
+  allowFileEdit: true,
+  allowFileDelete: false,
   dbAccessMode: "readonly",
   doFirstAskLess: true,
   turboNoQuestion: false,
 };
+
+export interface EffectiveFilePermissions {
+  read: true;
+  workspaceScope: boolean;
+  outsideScope: boolean;
+  allowEdit: boolean;
+  allowDelete: boolean;
+  workspaceEdit: boolean;
+  workspaceDelete: boolean;
+  outsideEdit: boolean;
+  outsideDelete: boolean;
+}
 
 export function normalizePermissionPolicy(raw: Partial<PermissionPolicy> | undefined): PermissionPolicy {
   return {
@@ -37,6 +55,14 @@ export function normalizePermissionPolicy(raw: Partial<PermissionPolicy> | undef
       typeof raw?.allowOutsideWorkspaceFiles === "boolean"
         ? raw.allowOutsideWorkspaceFiles
         : DEFAULT_PERMISSION_POLICY.allowOutsideWorkspaceFiles,
+    allowFileEdit:
+      typeof raw?.allowFileEdit === "boolean"
+        ? raw.allowFileEdit
+        : DEFAULT_PERMISSION_POLICY.allowFileEdit,
+    allowFileDelete:
+      typeof raw?.allowFileDelete === "boolean"
+        ? raw.allowFileDelete
+        : DEFAULT_PERMISSION_POLICY.allowFileDelete,
     dbAccessMode: raw?.dbAccessMode === "readwrite" ? "readwrite" : "readonly",
     doFirstAskLess:
       typeof raw?.doFirstAskLess === "boolean"
@@ -46,6 +72,31 @@ export function normalizePermissionPolicy(raw: Partial<PermissionPolicy> | undef
       typeof raw?.turboNoQuestion === "boolean"
         ? raw.turboNoQuestion
         : DEFAULT_PERMISSION_POLICY.turboNoQuestion,
+  };
+}
+
+/**
+ * Resolve effective file permissions:
+ * - READ is always allowed.
+ * - Turbo automatically enables both workspace & outside-workspace scopes,
+ *   while independent EDIT and DELETE flags continue to apply strictly.
+ */
+export function resolveEffectiveFilePermissions(policy: PermissionPolicy): EffectiveFilePermissions {
+  const turbo = policy.turboNoQuestion === true;
+  const workspaceScope = turbo ? true : policy.allowWorkspaceFiles;
+  const outsideScope = turbo ? true : policy.allowOutsideWorkspaceFiles;
+  const allowEdit = policy.allowFileEdit !== false;
+  const allowDelete = policy.allowFileDelete === true;
+  return {
+    read: true,
+    workspaceScope,
+    outsideScope,
+    allowEdit,
+    allowDelete,
+    workspaceEdit: workspaceScope && allowEdit,
+    workspaceDelete: workspaceScope && allowDelete,
+    outsideEdit: outsideScope && allowEdit,
+    outsideDelete: outsideScope && allowDelete,
   };
 }
 
@@ -85,14 +136,48 @@ export function buildPermissionRuleLines(
   mode: ReplyLanguageMode
 ): string[] {
   const doFirst = policy.doFirstAskLess !== false;
+  const eff = resolveEffectiveFilePermissions(policy);
+  const formatScopeRuleVi = (scopeName: string, editOn: boolean, delOn: boolean): string => {
+    if (editOn && delOn) {
+      return `*** ${scopeName}: Luôn cho phép ĐỌC (READ); cho phép TẠO / SỬA (EDIT) và XÓA / DI CHUYỂN (DELETE) file/thư mục.`;
+    }
+    if (editOn && !delOn) {
+      return `*** ${scopeName}: Luôn cho phép ĐỌC (READ) và TẠO / SỬA (EDIT) file/thư mục; KHÔNG được xóa/di chuyển file/thư mục (DELETE đang tắt).`;
+    }
+    if (!editOn && delOn) {
+      return `*** ${scopeName}: Luôn cho phép ĐỌC (READ) và XÓA / DI CHUYỂN (DELETE) file/thư mục; KHÔNG được tạo mới hoặc sửa nội dung (EDIT đang tắt).`;
+    }
+    return `*** ${scopeName}: CHỈ cho phép ĐỌC (READ luôn mở); KHÔNG được tạo, sửa hoặc xóa file/thư mục.`;
+  };
+  const formatScopeRuleJa = (scopeName: string, editOn: boolean, delOn: boolean): string => {
+    if (editOn && delOn) {
+      return `*** ${scopeName}: 読み取り (READ) は常に許可。作成・編集 (EDIT) および削除・移動 (DELETE) を許可します。`;
+    }
+    if (editOn && !delOn) {
+      return `*** ${scopeName}: 読み取り (READ) と作成・編集 (EDIT) を許可します。削除・移動 (DELETE) は禁止します。`;
+    }
+    if (!editOn && delOn) {
+      return `*** ${scopeName}: 読み取り (READ) と削除・移動 (DELETE) を許可します。新規作成や内容編集 (EDIT) は禁止します。`;
+    }
+    return `*** ${scopeName}: 読み取り専用 (READ のみ常に許可)。作成・編集・削除は禁止します。`;
+  };
+  const formatScopeRuleEn = (scopeName: string, editOn: boolean, delOn: boolean): string => {
+    if (editOn && delOn) {
+      return `*** ${scopeName}: READ always allowed; allow creating/editing (EDIT) and deleting/moving (DELETE) files/folders.`;
+    }
+    if (editOn && !delOn) {
+      return `*** ${scopeName}: READ always allowed; allow creating/editing (EDIT) files/folders; do NOT delete or move files/folders (DELETE is disabled).`;
+    }
+    if (!editOn && delOn) {
+      return `*** ${scopeName}: READ always allowed; allow deleting/moving (DELETE) files/folders; do NOT create or edit file contents (EDIT is disabled).`;
+    }
+    return `*** ${scopeName}: READ-only (READ always allowed); do NOT create, edit, or delete files/folders.`;
+  };
+
   if (mode === "vi") {
     const lines = [
-      policy.allowWorkspaceFiles
-        ? "*** Cho phép tạo, sửa, xóa file/thư mục bên trong workspace hiện tại."
-        : "*** KHÔNG được tạo, sửa hoặc xóa file/thư mục bên trong workspace hiện tại (chỉ đọc).",
-      policy.allowOutsideWorkspaceFiles
-        ? "*** Cho phép thao tác file/thư mục bên ngoài workspace hiện tại khi cần thiết."
-        : "*** KHÔNG được thao tác (tạo/sửa/xóa) file/thư mục bên ngoài workspace hiện tại.",
+      formatScopeRuleVi("Trong workspace hiện tại", eff.workspaceEdit, eff.workspaceDelete),
+      formatScopeRuleVi("Ngoài workspace hiện tại", eff.outsideEdit, eff.outsideDelete),
       policy.dbAccessMode === "readwrite"
         ? "*** Cơ sở dữ liệu: Cho phép đọc VÀ chỉnh sửa (bao gồm raw SQL và ORM như Prisma push/migrate/seed)."
         : "*** Cơ sở dữ liệu (Read-only): CHỈ cho phép đọc dữ liệu và lệnh không ảnh hưởng DB (như prisma generate, prisma validate, prisma format, SELECT). CẤM mọi thao tác thêm/sửa/xóa dữ liệu, sửa/xóa bảng hoặc ORM push/migrate.",
@@ -104,19 +189,15 @@ export function buildPermissionRuleLines(
     }
     if (policy.turboNoQuestion) {
       lines.push(
-        "*** CHẾ ĐỘ TURBO (NO-QUESTION / YOLO): KHÔNG dừng lại hỏi xác nhận, KHÔNG đưa ra câu hỏi lựa chọn; tự quyết định phương án tốt nhất và thực thi từ đầu đến cuối."
+        "*** CHẾ ĐỘ TURBO (NO-QUESTION / YOLO): KHÔNG dừng lại hỏi xác nhận; tự động mở phạm vi trong và ngoài workspace nhưng vẫn tuân thủ nghiêm ngặt tùy chọn độc lập EDIT, DELETE và DB ở trên."
       );
     }
     return lines;
   }
   if (mode === "ja") {
     const lines = [
-      policy.allowWorkspaceFiles
-        ? "*** 現在のワークスペース内のファイル／フォルダ操作（作成・編集・削除）を許可します。"
-        : "*** 現在のワークスペース内のファイル／フォルダの作成・編集・削除は禁止します（読み取り専用）。",
-      policy.allowOutsideWorkspaceFiles
-        ? "*** 必要な場合、ワークスペース外のファイル／フォルダ操作を許可します。"
-        : "*** ワークスペース外のファイル／フォルダへの作成・編集・削除は禁止します。",
+      formatScopeRuleJa("現在のワークスペース内", eff.workspaceEdit, eff.workspaceDelete),
+      formatScopeRuleJa("ワークスペース外", eff.outsideEdit, eff.outsideDelete),
       policy.dbAccessMode === "readwrite"
         ? "*** データベース: 読み取り・編集（raw SQL および Prisma push/migrate 等の ORM 操作を含む）を許可します。"
         : "*** データベース (Read-only): 読み取りおよび DB に影響しないコマンド（prisma generate、prisma validate、prisma format、SELECT 等）のみ許可します。データの追加・更新・削除、テーブル変更・削除、ORM push/migrate は禁止します。",
@@ -128,18 +209,14 @@ export function buildPermissionRuleLines(
     }
     if (policy.turboNoQuestion) {
       lines.push(
-        "*** TURBO (NO-QUESTION / YOLO) モード: 確認や選択の質問で停止せず、最適な案を自分で決定して最後まで一気に実行してください。"
+        "*** TURBO (NO-QUESTION / YOLO) モード: 確認の質問で停止せず、ワークスペース内外の対象範囲を自動で有効化しますが、独立した EDIT / DELETE / DB 設定は厳密に遵守してください。"
       );
     }
     return lines;
   }
   const lines = [
-    policy.allowWorkspaceFiles
-      ? "*** Allow creating, editing, and deleting files/folders inside the current workspace."
-      : "*** Do NOT create, edit, or delete files/folders inside the current workspace (read-only).",
-    policy.allowOutsideWorkspaceFiles
-      ? "*** Allow file/folder operations outside the current workspace when needed."
-      : "*** Do NOT create, edit, or delete files/folders outside the current workspace.",
+    formatScopeRuleEn("Inside current workspace", eff.workspaceEdit, eff.workspaceDelete),
+    formatScopeRuleEn("Outside current workspace", eff.outsideEdit, eff.outsideDelete),
     policy.dbAccessMode === "readwrite"
       ? "*** Database (Allow Edit): Read and write operations are allowed (raw SQL and ORMs such as Prisma push/migrate/seed)."
       : "*** Database (Read-only): Allow only read queries and non-mutating ORM commands (e.g. prisma generate, prisma validate, prisma format, SELECT). Do NOT run INSERT/UPDATE/DELETE, DDL schema changes, or ORM push/migrate commands.",
@@ -151,7 +228,7 @@ export function buildPermissionRuleLines(
   }
   if (policy.turboNoQuestion) {
     lines.push(
-      "*** TURBO (NO-QUESTION / YOLO) MODE: Do NOT pause to ask for confirmation or choices; pick the best approach and execute end-to-end immediately."
+      "*** TURBO (NO-QUESTION / YOLO) MODE: Do NOT pause for confirmation; workspace and outside-workspace scopes are auto-enabled while strictly obeying the independent EDIT, DELETE, and DB settings above."
     );
   }
   return lines;

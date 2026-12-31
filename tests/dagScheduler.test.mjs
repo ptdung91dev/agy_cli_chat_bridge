@@ -1858,6 +1858,17 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
       sched.setStage(stTimer, "PAUSED_QUOTA");
       assert.equal(stTimer.stage, "PAUSED_QUOTA");
       assert.equal(stTimer.activeElapsedMs, 150_000);
+
+      // Oversized prompts (> 6KB) spill to .prompt.md so Windows CreateProcess never throws spawn ENAMETOOLONG
+      const { prepareCliPromptArg } = await loadBundledModule("src/orchestrator/workerRunner.ts");
+      const reportsDir = path.join(ws, ".agy-run", "run-big-prompt", "reports");
+      const hugePrompt = "X".repeat(60_000);
+      const cliArg = prepareCliPromptArg(hugePrompt, reportsDir, "spec-skeptic-r2", 6000);
+      assert.ok(cliArg.length < 400, `CLI prompt arg must stay short (got ${cliArg.length})`);
+      const spilledFile = path.join(reportsDir, "spec-skeptic-r2.prompt.md");
+      assert.equal(fs.existsSync(spilledFile), true);
+      assert.equal(fs.readFileSync(spilledFile, "utf8").length, 60_000);
+      assert.equal(prepareCliPromptArg("short prompt", reportsDir, "t1", 6000), "short prompt");
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }

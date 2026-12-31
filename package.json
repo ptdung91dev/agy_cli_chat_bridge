@@ -181,12 +181,22 @@
         "geminiCliChat.allowWorkspaceFiles": {
           "type": "boolean",
           "default": true,
-          "description": "Allow AI to create, edit, or delete files and folders inside the current workspace."
+          "description": "Allow AI to perform enabled file operations (EDIT / DELETE) inside the current workspace when Turbo mode is off. File READ is always allowed."
         },
         "geminiCliChat.allowOutsideWorkspaceFiles": {
           "type": "boolean",
           "default": false,
-          "description": "Allow AI to create, edit, or delete files and folders outside the current workspace."
+          "description": "Allow AI to perform enabled file operations (EDIT / DELETE) outside the current workspace when Turbo mode is off. Turbo mode auto-enables outside scope while obeying EDIT and DELETE toggles."
+        },
+        "geminiCliChat.allowFileEdit": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow creating and editing files/folders inside enabled workspace scopes (and in Turbo mode)."
+        },
+        "geminiCliChat.allowFileDelete": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow deleting, moving, or renaming files/folders inside enabled workspace scopes (and in Turbo mode)."
         },
         "geminiCliChat.dbAccessMode": {
           "type": "string",

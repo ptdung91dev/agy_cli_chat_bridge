@@ -57,17 +57,21 @@ export function parseAgyUsageText(rawText: string): {
         if (group.includes("gemini")) {
           if (metric.includes("five hour") || metric.includes("5-hour") || metric.includes("5h")) {
             summary.geminiFiveHourPct = pct;
+            if (resetVal) summary.geminiFiveHourResetAt = resetVal;
             if (resetVal) summary.geminiResetAt = resetVal;
           } else if (metric.includes("weekly")) {
             summary.geminiWeeklyPct = pct;
+            if (resetVal) summary.geminiWeeklyResetAt = resetVal;
             if (resetVal && !summary.geminiResetAt) summary.geminiResetAt = resetVal;
           }
         } else if (group.includes("claude") || group.includes("gpt")) {
           if (metric.includes("five hour") || metric.includes("5-hour") || metric.includes("5h")) {
             summary.claudeFiveHourPct = pct;
+            if (resetVal) summary.claudeFiveHourResetAt = resetVal;
             if (resetVal) summary.claudeResetAt = resetVal;
           } else if (metric.includes("weekly")) {
             summary.claudeWeeklyPct = pct;
+            if (resetVal) summary.claudeWeeklyResetAt = resetVal;
             if (resetVal && !summary.claudeResetAt) summary.claudeResetAt = resetVal;
           }
         }
@@ -84,12 +88,24 @@ export function parseAgyUsageText(rawText: string): {
       const fiveHourMatch = line.match(/(?:five[- ]hour|5[- ]?h)[^0-9]*(\d+(?:\.\d+)?)\s*%/i);
       const resetMatch = line.match(/(\d{4}-\d{2}-\d{2}T[\d:.]+Z)/i);
       if (isGemini) {
-        if (weeklyMatch) summary.geminiWeeklyPct = Number(weeklyMatch[1]);
-        if (fiveHourMatch) summary.geminiFiveHourPct = Number(fiveHourMatch[1]);
+        if (weeklyMatch) {
+          summary.geminiWeeklyPct = Number(weeklyMatch[1]);
+          if (resetMatch && !summary.geminiWeeklyResetAt) summary.geminiWeeklyResetAt = resetMatch[1];
+        }
+        if (fiveHourMatch) {
+          summary.geminiFiveHourPct = Number(fiveHourMatch[1]);
+          if (resetMatch) summary.geminiFiveHourResetAt = resetMatch[1];
+        }
         if (resetMatch) summary.geminiResetAt = resetMatch[1];
       } else {
-        if (weeklyMatch) summary.claudeWeeklyPct = Number(weeklyMatch[1]);
-        if (fiveHourMatch) summary.claudeFiveHourPct = Number(fiveHourMatch[1]);
+        if (weeklyMatch) {
+          summary.claudeWeeklyPct = Number(weeklyMatch[1]);
+          if (resetMatch && !summary.claudeWeeklyResetAt) summary.claudeWeeklyResetAt = resetMatch[1];
+        }
+        if (fiveHourMatch) {
+          summary.claudeFiveHourPct = Number(fiveHourMatch[1]);
+          if (resetMatch) summary.claudeFiveHourResetAt = resetMatch[1];
+        }
         if (resetMatch) summary.claudeResetAt = resetMatch[1];
       }
     }
@@ -265,10 +281,26 @@ export class QuotaTracker {
     if (parsed.contextLimit !== undefined && parsed.contextLimit > 0) {
       this.state.contextLimit = parsed.contextLimit;
     }
-    this.state.agyQuota = {
+    const merged: AgyQuotaSummary = {
       ...(this.state.agyQuota || {}),
       ...parsed.summary,
+      updatedAt: new Date().toISOString(),
     };
+    if (parsed.summary.geminiFiveHourPct !== undefined && !parsed.summary.geminiFiveHourResetAt) {
+      delete merged.geminiFiveHourResetAt;
+    }
+    if (parsed.summary.geminiWeeklyPct !== undefined && !parsed.summary.geminiWeeklyResetAt) {
+      delete merged.geminiWeeklyResetAt;
+    }
+    if (parsed.summary.claudeFiveHourPct !== undefined && !parsed.summary.claudeFiveHourResetAt) {
+      delete merged.claudeFiveHourResetAt;
+    }
+    if (parsed.summary.claudeWeeklyPct !== undefined && !parsed.summary.claudeWeeklyResetAt) {
+      delete merged.claudeWeeklyResetAt;
+    }
+    merged.geminiResetAt = merged.geminiFiveHourResetAt ?? merged.geminiWeeklyResetAt;
+    merged.claudeResetAt = merged.claudeFiveHourResetAt ?? merged.claudeWeeklyResetAt;
+    this.state.agyQuota = merged;
     const g5 = this.state.agyQuota.geminiFiveHourPct;
     const gw = this.state.agyQuota.geminiWeeklyPct;
     if (g5 !== undefined || gw !== undefined) {
@@ -337,6 +369,152 @@ export class QuotaTracker {
         requests: this.state.dailyRequests,
         tokens: this.state.dailyTokens,
       });
+    }
+
+    return this.getState();
+  }
+
+  /**
+   * Team AI / 外部 CLI サブプロセスからのトークン消費・コンテキスト占有を記録する。
+   */
+  recordExternalUsage(params: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedReadTokens?: number;
+    thoughtTokens?: number;
+    totalTokens?: number;
+    model?: string;
+    countsAsRequest?: boolean;
+    latestContextTokens?: number;
+    seedSessionOnly?: boolean;
+  }): QuotaState {
+    this.rolloverIfNewDay();
+
+    const input = Math.max(0, params.inputTokens ?? 0);
+    const output = Math.max(0, params.outputTokens ?? 0);
+    const cached = Math.max(0, params.cachedReadTokens ?? 0);
+    const thought = Math.max(0, params.thoughtTokens ?? 0);
+    const total = Math.max(0, params.totalTokens ?? input + output);
+    const countsAsRequest = params.countsAsRequest !== false;
+    const seedOnly = params.seedSessionOnly === true;
+
+    this.state.sessionInputTokens += input;
+    this.state.sessionOutputTokens += output;
+    this.state.sessionCachedTokens += cached;
+    this.state.sessionThoughtTokens += thought;
+
+    if (countsAsRequest) {
+      this.state.sessionRequests += 1;
+      if (!seedOnly) {
+        this.state.dailyRequests += 1;
+      }
+    }
+    if (!seedOnly) {
+      this.state.dailyTokens += total;
+    }
+
+    const modelName = (params.model || "").trim();
+    if (modelName && (input > 0 || output > 0 || total > 0)) {
+      const existing = this.modelUsageMap.get(modelName) || {
+        model: modelName,
+        inputTokens: 0,
+        outputTokens: 0,
+      };
+      // If a sub-run only reported totalTokens without input/output split, count total under inputTokens so share bars stay non-zero
+      existing.inputTokens += input > 0 || output > 0 ? input : total;
+      existing.outputTokens += output;
+      this.modelUsageMap.set(modelName, existing);
+      this.state.modelUsage = Array.from(this.modelUsageMap.values());
+    }
+
+    if (typeof params.latestContextTokens === "number" && params.latestContextTokens > 0) {
+      this.state.contextUsed = params.latestContextTokens;
+    }
+
+    if (!seedOnly && (countsAsRequest || total > 0)) {
+      void this.storage?.saveDailyUsage({
+        date: this.state.dailyDate,
+        requests: this.state.dailyRequests,
+        tokens: this.state.dailyTokens,
+      });
+    }
+
+    return this.getState();
+  }
+
+  /**
+   * 起動時に進行中/未完了の Team AI Run から現セッションの累積値を復元する（日次カウンターは二重計上しない）。
+   */
+  hydrateFromActiveRun(
+    run:
+      | {
+          usage?: {
+            inputTokens?: number;
+            outputTokens?: number;
+            cachedReadTokens?: number;
+            thoughtTokens?: number;
+            totalTokens?: number;
+          };
+          agents?: Array<{
+            model?: string;
+            tokensUsed?: number;
+            status?: string;
+          }>;
+        }
+      | null
+      | undefined
+  ): QuotaState {
+    if (!run || !run.usage) return this.getState();
+    const total = Math.max(0, run.usage.totalTokens ?? 0);
+    if (
+      total === 0 ||
+      this.state.sessionInputTokens > 0 ||
+      this.state.sessionOutputTokens > 0 ||
+      this.state.sessionRequests > 0
+    ) {
+      return this.getState();
+    }
+
+    const input = Math.max(0, run.usage.inputTokens ?? 0);
+    const output = Math.max(0, run.usage.outputTokens ?? 0);
+    const cached = Math.max(0, run.usage.cachedReadTokens ?? 0);
+    const thought = Math.max(0, run.usage.thoughtTokens ?? 0);
+    const agents = Array.isArray(run.agents) ? run.agents : [];
+    const reqCount = Math.max(
+      1,
+      agents.filter((a) => (a.tokensUsed ?? 0) > 0 || a.status === "completed" || a.status === "failed" || a.status === "stopped").length
+    );
+
+    this.state.sessionInputTokens = input;
+    this.state.sessionOutputTokens = output;
+    this.state.sessionCachedTokens = cached;
+    this.state.sessionThoughtTokens = thought;
+    this.state.sessionRequests = reqCount;
+
+    const perModelTotal = new Map<string, number>();
+    let summedAgentTokens = 0;
+    for (const a of agents) {
+      const m = (a.model || "").trim();
+      const tok = Math.max(0, a.tokensUsed ?? 0);
+      if (m && tok > 0) {
+        perModelTotal.set(m, (perModelTotal.get(m) ?? 0) + tok);
+        summedAgentTokens += tok;
+      }
+    }
+    if (perModelTotal.size > 0 && summedAgentTokens > 0) {
+      const inOutSum = input + output;
+      const inRatio = inOutSum > 0 ? input / inOutSum : 1;
+      const outRatio = inOutSum > 0 ? output / inOutSum : 0;
+      const scale = inOutSum > 0 ? inOutSum / summedAgentTokens : 1;
+      for (const [m, rawTok] of perModelTotal.entries()) {
+        const scaled = Math.round(rawTok * scale);
+        this.modelUsageMap.set(m, {
+          model: m,
+          inputTokens: Math.round(scaled * inRatio),
+          outputTokens: Math.round(scaled * outRatio),
+        });
+      }
+      this.state.modelUsage = Array.from(this.modelUsageMap.values());
     }
 
     return this.getState();

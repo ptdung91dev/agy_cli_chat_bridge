@@ -119,6 +119,19 @@ export function tryParseJsonFallback(rawResponse: string): Record<string, unknow
   return undefined;
 }
 
+export function prepareCliPromptArg(
+  prompt: string,
+  reportsDir: string,
+  safeTaskId: string,
+  maxInlineChars: number = process.platform === "win32" ? 6000 : 32000
+): string {
+  if (prompt.length <= maxInlineChars) return prompt;
+  fs.mkdirSync(reportsDir, { recursive: true });
+  const promptFile = path.join(reportsDir, `${safeTaskId}.prompt.md`);
+  fs.writeFileSync(promptFile, prompt, "utf8");
+  return `Read and execute the complete task instructions in '${promptFile}' using read_file immediately (do NOT summarize them back). Execute the task directly and return the requested output.`;
+}
+
 /**
  * Spawns an isolated headless `agy -p` worker with `--output-format stream-json`,
  * optional `--json-schema`, env identity (`AGY_HARNESS_RUN` / `AGY_HARNESS_TASK`),
@@ -195,9 +208,21 @@ export class WorkerRunner {
 
   private async runOnce(options: WorkerInvocationOptions): Promise<WorkerExecutionResult> {
     const resolved = resolveAgyCliCommand(options.configuredCliPath);
+    const reportsDir = path.join(
+      options.workspaceRoot,
+      HARNESS_RUN_DIR_NAME,
+      options.runId,
+      "reports"
+    );
+    fs.mkdirSync(reportsDir, { recursive: true });
+
+    const safeTaskId = String(options.taskId || "worker").replace(/[^a-zA-Z0-9._-]/g, "_");
+    // Spill oversized prompts to a report file to avoid Windows CreateProcess 32KB argv ENAMETOOLONG
+    const cliPrompt = prepareCliPromptArg(options.prompt, reportsDir, safeTaskId);
+
     const args: string[] = [
       "-p",
-      options.prompt,
+      cliPrompt,
       "--output-format",
       "stream-json",
       "--dangerously-skip-permissions",
@@ -212,15 +237,6 @@ export class WorkerRunner {
       args.push("--print-timeout", `${options.printTimeoutSeconds}s`);
     }
 
-    const reportsDir = path.join(
-      options.workspaceRoot,
-      HARNESS_RUN_DIR_NAME,
-      options.runId,
-      "reports"
-    );
-    fs.mkdirSync(reportsDir, { recursive: true });
-
-    const safeTaskId = String(options.taskId || "worker").replace(/[^a-zA-Z0-9._-]/g, "_");
     let schemaFile: string | undefined;
     if (options.jsonSchema) {
       schemaFile = path.join(reportsDir, `${safeTaskId}.schema.json`);

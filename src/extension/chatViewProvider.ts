@@ -210,6 +210,9 @@ export class GeminiChatViewProvider
       this.postMessage({ type: "orchestratorStateUpdated", orchestratorState });
       this.publishRuntimeSnapshot();
     });
+    this.orchestrator.on("quotaChanged", (quota) => {
+      this.postMessage({ type: "quotaUpdated", quota });
+    });
     this.configWatcher = vscode.workspace.onDidChangeConfiguration((e) => {
       if (this.isUpdatingReplyLanguage) {
         return;
@@ -231,6 +234,8 @@ export class GeminiChatViewProvider
       if (
         e.affectsConfiguration("geminiCliChat.allowWorkspaceFiles") ||
         e.affectsConfiguration("geminiCliChat.allowOutsideWorkspaceFiles") ||
+        e.affectsConfiguration("geminiCliChat.allowFileEdit") ||
+        e.affectsConfiguration("geminiCliChat.allowFileDelete") ||
         e.affectsConfiguration("geminiCliChat.dbAccessMode") ||
         e.affectsConfiguration("geminiCliChat.doFirstAskLess")
       ) {
@@ -1248,6 +1253,7 @@ export class GeminiChatViewProvider
     let turnStopReason = "end_turn";
 
     try {
+      this.orchestrator.syncPolicyToWorkspace(true);
       const langSettings = this.getReplyLanguageSettings();
       const activeLeases = this.orchestrator.getActiveLeasedPaths();
       const lockNotice =
@@ -1769,6 +1775,12 @@ export class GeminiChatViewProvider
         const config = vscode.workspace.getConfiguration("geminiCliChat");
         await config.update("defaultApprovalMode", "turbo", vscode.ConfigurationTarget.Global);
         this.orchestrator.syncPolicyToWorkspace();
+        const nextPolicy = this.getPermissionPolicy();
+        const langMode = normalizeReplyLanguageMode(config.get<string>("replyLanguage", "en"));
+        const langCustom = config.get<string>("replyLanguageCustom", "");
+        const globalGeminiMd = syncGlobalGeminiMdLanguage(langMode, langCustom, undefined, "", nextPolicy);
+        this.postMessage({ type: "permissionPolicyUpdated", permissionPolicy: nextPolicy });
+        this.postMessage({ type: "globalGeminiMdUpdated", globalGeminiMd });
         this.postMessage({ type: "modeUpdated", modeId: "turbo" });
         return;
       }
@@ -1781,6 +1793,12 @@ export class GeminiChatViewProvider
         await config.update("defaultApprovalMode", nextDefault, vscode.ConfigurationTarget.Global);
       }
       this.orchestrator.syncPolicyToWorkspace();
+      const nextPolicy = this.getPermissionPolicy();
+      const langMode = normalizeReplyLanguageMode(config.get<string>("replyLanguage", "en"));
+      const langCustom = config.get<string>("replyLanguageCustom", "");
+      const globalGeminiMd = syncGlobalGeminiMdLanguage(langMode, langCustom, undefined, "", nextPolicy);
+      this.postMessage({ type: "permissionPolicyUpdated", permissionPolicy: nextPolicy });
+      this.postMessage({ type: "globalGeminiMdUpdated", globalGeminiMd });
       this.postMessage({ type: "modeUpdated", modeId });
     } catch (err) {
       this.notifyError(
@@ -2291,6 +2309,8 @@ export class GeminiChatViewProvider
     return normalizePermissionPolicy({
       allowWorkspaceFiles: config.get<boolean>("allowWorkspaceFiles", true),
       allowOutsideWorkspaceFiles: config.get<boolean>("allowOutsideWorkspaceFiles", false),
+      allowFileEdit: config.get<boolean>("allowFileEdit", true),
+      allowFileDelete: config.get<boolean>("allowFileDelete", false),
       dbAccessMode: config.get<"readonly" | "readwrite">("dbAccessMode", "readonly"),
       doFirstAskLess: config.get<boolean>("doFirstAskLess", true),
       turboNoQuestion: isNoQuestionApprovalMode(this.currentModeId),
@@ -2305,6 +2325,8 @@ export class GeminiChatViewProvider
     try {
       await config.update("allowWorkspaceFiles", next.allowWorkspaceFiles, target);
       await config.update("allowOutsideWorkspaceFiles", next.allowOutsideWorkspaceFiles, target);
+      await config.update("allowFileEdit", next.allowFileEdit !== false, target);
+      await config.update("allowFileDelete", next.allowFileDelete === true, target);
       await config.update("dbAccessMode", next.dbAccessMode, target);
       await config.update("doFirstAskLess", next.doFirstAskLess !== false, target);
       this.orchestrator.syncPolicyToWorkspace();
@@ -2663,6 +2685,8 @@ export class GeminiChatViewProvider
     const config = vscode.workspace.getConfiguration("geminiCliChat");
     const maxImageSizeMB = config.get<number>("maxImageSizeMB", 5);
     const root = this.indexer.getWorkspaceRoot();
+    this.orchestrator.syncPolicyToWorkspace(true);
+    const orchestratorState = this.orchestrator.getSnapshot();
     this.postMessage({
       type: "initState",
       status: this.status,
@@ -2684,7 +2708,7 @@ export class GeminiChatViewProvider
       globalGeminiMd: this.getGlobalGeminiMdState(),
       folderTrust: this.getFolderTrustState(),
       permissionPolicy: this.getPermissionPolicy(),
-      orchestratorState: this.orchestrator.getSnapshot(),
+      orchestratorState,
       promptQueue: this.promptQueue.map(buildQueuedPromptSummary),
       queuePaused: this.isQueuePaused,
       checkpoints: this.getCheckpointManager()?.getState().checkpoints ?? [],
@@ -3501,6 +3525,7 @@ export class GeminiChatViewProvider
 
         <div class="settings-field">
           <span class="settings-label" data-i18n="permSectionTitle">${t(locale, "permSectionTitle")}</span>
+          <div class="perm-readonly-pill" data-i18n="permReadAlwaysLabel">${t(locale, "permReadAlwaysLabel")}</div>
           <label class="perm-toggle-row">
             <span data-i18n="permWorkspaceLabel">${t(locale, "permWorkspaceLabel")}</span>
             <input type="checkbox" id="permAllowWorkspace" checked />
@@ -3508,6 +3533,16 @@ export class GeminiChatViewProvider
           <label class="perm-toggle-row">
             <span data-i18n="permOutsideLabel">${t(locale, "permOutsideLabel")}</span>
             <input type="checkbox" id="permAllowOutside" />
+          </label>
+          <div class="perm-turbo-note hidden" id="permTurboScopeNote" data-i18n="permTurboScopeNotice">${t(locale, "permTurboScopeNotice")}</div>
+          <div class="perm-subdivider"></div>
+          <label class="perm-toggle-row">
+            <span data-i18n="permFileEditLabel">${t(locale, "permFileEditLabel")}</span>
+            <input type="checkbox" id="permAllowFileEdit" checked />
+          </label>
+          <label class="perm-toggle-row">
+            <span data-i18n="permFileDeleteLabel">${t(locale, "permFileDeleteLabel")}</span>
+            <input type="checkbox" id="permAllowFileDelete" />
           </label>
           <label class="perm-toggle-row">
             <span data-i18n="permDoFirstLabel">${t(locale, "permDoFirstLabel")}</span>

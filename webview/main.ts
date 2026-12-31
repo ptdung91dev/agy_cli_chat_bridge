@@ -355,6 +355,9 @@ let lastPermissionDismissedAt = 0;
 
 const permAllowWorkspace = document.getElementById("permAllowWorkspace") as HTMLInputElement | null;
 const permAllowOutside = document.getElementById("permAllowOutside") as HTMLInputElement | null;
+const permTurboScopeNote = document.getElementById("permTurboScopeNote") as HTMLElement | null;
+const permAllowFileEdit = document.getElementById("permAllowFileEdit") as HTMLInputElement | null;
+const permAllowFileDelete = document.getElementById("permAllowFileDelete") as HTMLInputElement | null;
 const permDoFirstAskLess = document.getElementById("permDoFirstAskLess") as HTMLInputElement | null;
 const btnDbReadonly = document.getElementById("btnDbReadonly") as HTMLButtonElement | null;
 const btnDbReadwrite = document.getElementById("btnDbReadwrite") as HTMLButtonElement | null;
@@ -362,13 +365,25 @@ const btnDbReadwrite = document.getElementById("btnDbReadwrite") as HTMLButtonEl
 let permissionPolicyState: PermissionPolicy = {
   allowWorkspaceFiles: true,
   allowOutsideWorkspaceFiles: false,
+  allowFileEdit: true,
+  allowFileDelete: false,
   dbAccessMode: "readonly",
   doFirstAskLess: true,
 };
 
 function renderPermissionPolicyUI(): void {
-  if (permAllowWorkspace) permAllowWorkspace.checked = permissionPolicyState.allowWorkspaceFiles;
-  if (permAllowOutside) permAllowOutside.checked = permissionPolicyState.allowOutsideWorkspaceFiles;
+  const turboActive = permissionPolicyState.turboNoQuestion === true;
+  if (permAllowWorkspace) {
+    permAllowWorkspace.checked = turboActive ? true : permissionPolicyState.allowWorkspaceFiles;
+    permAllowWorkspace.disabled = turboActive;
+  }
+  if (permAllowOutside) {
+    permAllowOutside.checked = turboActive ? true : permissionPolicyState.allowOutsideWorkspaceFiles;
+    permAllowOutside.disabled = turboActive;
+  }
+  permTurboScopeNote?.classList.toggle("hidden", !turboActive);
+  if (permAllowFileEdit) permAllowFileEdit.checked = permissionPolicyState.allowFileEdit !== false;
+  if (permAllowFileDelete) permAllowFileDelete.checked = permissionPolicyState.allowFileDelete === true;
   if (permDoFirstAskLess) permDoFirstAskLess.checked = permissionPolicyState.doFirstAskLess !== false;
   const isRw = permissionPolicyState.dbAccessMode === "readwrite";
   btnDbReadonly?.classList.toggle("is-active", !isRw);
@@ -382,6 +397,14 @@ permAllowWorkspace?.addEventListener("change", () => {
 permAllowOutside?.addEventListener("change", () => {
   permissionPolicyState = { ...permissionPolicyState, allowOutsideWorkspaceFiles: permAllowOutside.checked };
   post({ type: "setPermissionPolicy", policy: { allowOutsideWorkspaceFiles: permAllowOutside.checked } });
+});
+permAllowFileEdit?.addEventListener("change", () => {
+  permissionPolicyState = { ...permissionPolicyState, allowFileEdit: permAllowFileEdit.checked };
+  post({ type: "setPermissionPolicy", policy: { allowFileEdit: permAllowFileEdit.checked } });
+});
+permAllowFileDelete?.addEventListener("change", () => {
+  permissionPolicyState = { ...permissionPolicyState, allowFileDelete: permAllowFileDelete.checked };
+  post({ type: "setPermissionPolicy", policy: { allowFileDelete: permAllowFileDelete.checked } });
 });
 permDoFirstAskLess?.addEventListener("change", () => {
   permissionPolicyState = { ...permissionPolicyState, doFirstAskLess: permDoFirstAskLess.checked };
@@ -1175,12 +1198,22 @@ btnReloadWindow.addEventListener("click", () => {
   post({ type: "reloadWindow" });
 });
 
+let lastQuotaOpenRefreshAt = 0;
+
 btnQuota.addEventListener("click", () => {
   const willOpen = quotaPanel.classList.contains("hidden");
   closeAllPopovers();
   if (willOpen) {
     quotaPanel.classList.remove("hidden");
     syncPopoverBackdrop();
+    if (latestQuota) {
+      renderQuota(latestQuota);
+    }
+    const now = Date.now();
+    if (now - lastQuotaOpenRefreshAt > 5000) {
+      lastQuotaOpenRefreshAt = now;
+      post({ type: "refreshQuota" });
+    }
   }
 });
 
@@ -4635,6 +4668,41 @@ function renderQuota(q: QuotaState): void {
     const rounded = roundPct(pct);
     return loc === "vi" ? `còn ${rounded}%` : loc === "ja" ? `残り ${rounded}%` : `${rounded}% left`;
   };
+  const formatResetCountdown = (iso?: string): string => {
+    if (!iso) return "";
+    const targetMs = Date.parse(iso);
+    if (!Number.isFinite(targetMs)) return "";
+    const diffMin = Math.floor((targetMs - Date.now()) / 60000);
+    if (diffMin <= 0) {
+      return loc === "vi" ? "Sắp reset" : loc === "ja" ? "まもなくリセット" : "Resetting soon";
+    }
+    const days = Math.floor(diffMin / (60 * 24));
+    const hours = Math.floor((diffMin % (60 * 24)) / 60);
+    const mins = diffMin % 60;
+    let dur = "";
+    if (days > 0) {
+      dur =
+        loc === "vi"
+          ? hours > 0 ? `${days} ngày ${hours} giờ` : `${days} ngày`
+          : loc === "ja"
+          ? hours > 0 ? `${days}日${hours}時間` : `${days}日`
+          : hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+    } else if (hours > 0) {
+      dur =
+        loc === "vi"
+          ? mins > 0 ? `${hours} giờ ${mins} phút` : `${hours} giờ`
+          : loc === "ja"
+          ? mins > 0 ? `${hours}時間${mins}分` : `${hours}時間`
+          : mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+    } else {
+      dur = loc === "vi" ? `${mins} phút` : loc === "ja" ? `${mins}分` : `${mins}m`;
+    }
+    return loc === "vi"
+      ? `Reset sau ${dur}`
+      : loc === "ja"
+      ? `${dur}後にリセット`
+      : `Resets in ${dur}`;
+  };
   const weeklyTipLabel = t(loc, "quotaWeeklyShort");
 
   const updateIndicator = (
@@ -4643,7 +4711,8 @@ function renderQuota(q: QuotaState): void {
     isPie: boolean,
     baseCls: string,
     pctRaw: number | undefined,
-    label: string
+    label: string,
+    resetIso?: string
   ) => {
     const circ = isPie ? QUOTA_PIE_CIRCUMFERENCE : QUOTA_RING_CIRCUMFERENCE;
     const hasVal = typeof pctRaw === "number" && Number.isFinite(pctRaw);
@@ -4658,17 +4727,20 @@ function renderQuota(q: QuotaState): void {
       `${isPie ? "quota-pie-progress" : "quota-ring-progress"} ${baseCls} ${statusCls}`.trim()
     );
     wrap.classList.toggle("is-empty-crit", hasVal && pct === 0);
+    const resetTxt = hasVal ? formatResetCountdown(resetIso) : "";
     const tip = hasVal
-      ? `${label}: ${fmtQuotaLeft(pct)}`
+      ? resetTxt
+        ? `${label}: ${fmtQuotaLeft(pct)} · ${resetTxt}`
+        : `${label}: ${fmtQuotaLeft(pct)}`
       : `${label}: ${t(loc, "quotaMeasuring")}`;
     wrap.dataset.tooltip = tip;
     wrap.setAttribute("aria-label", tip);
   };
 
-  updateIndicator(quotaGem5hWrap, quotaGem5hFill, true, "is-gem-5h", agy?.geminiFiveHourPct, "Gemini 5h");
-  updateIndicator(quotaGem1wWrap, quotaGem1wRing, false, "is-gem-1w", agy?.geminiWeeklyPct, `Gemini ${weeklyTipLabel}`);
-  updateIndicator(quotaCla5hWrap, quotaCla5hFill, true, "is-cla-5h", agy?.claudeFiveHourPct, "Claude 5h");
-  updateIndicator(quotaCla1wWrap, quotaCla1wRing, false, "is-cla-1w", agy?.claudeWeeklyPct, `Claude ${weeklyTipLabel}`);
+  updateIndicator(quotaGem5hWrap, quotaGem5hFill, true, "is-gem-5h", agy?.geminiFiveHourPct, "Gemini 5h", agy?.geminiFiveHourResetAt ?? agy?.geminiResetAt);
+  updateIndicator(quotaGem1wWrap, quotaGem1wRing, false, "is-gem-1w", agy?.geminiWeeklyPct, `Gemini ${weeklyTipLabel}`, agy?.geminiWeeklyResetAt);
+  updateIndicator(quotaCla5hWrap, quotaCla5hFill, true, "is-cla-5h", agy?.claudeFiveHourPct, "Claude 5h", agy?.claudeFiveHourResetAt ?? agy?.claudeResetAt);
+  updateIndicator(quotaCla1wWrap, quotaCla1wRing, false, "is-cla-1w", agy?.claudeWeeklyPct, `Claude ${weeklyTipLabel}`, agy?.claudeWeeklyResetAt);
   btnQuota.removeAttribute("title");
 
   const totalModelTokens = q.modelUsage.reduce(
@@ -4731,47 +4803,58 @@ function renderQuota(q: QuotaState): void {
   };
   const localizedDailyLimitLabel = formatDailyLimitDisplay();
 
-  const agyQuotaCardHtml = agy
-    ? `
+  const hasAgyQuota = Boolean(
+    agy &&
+      (typeof agy.geminiFiveHourPct === "number" ||
+        typeof agy.geminiWeeklyPct === "number" ||
+        typeof agy.claudeFiveHourPct === "number" ||
+        typeof agy.claudeWeeklyPct === "number")
+  );
+  const fiveHourRowLabel = loc === "vi" ? "Giới hạn 5h" : loc === "ja" ? "5時間制限" : "5h limit";
+  const weeklyRowLabel = loc === "vi" ? "Giới hạn tuần" : loc === "ja" ? "週間制限" : "Weekly limit";
+  const renderQuotaWindowRow = (rowLabel: string, pctRaw: number | undefined, resetIso?: string): string => {
+    if (typeof pctRaw !== "number") return "";
+    const pct = roundPct(pctRaw);
+    const resetTxt = formatResetCountdown(resetIso);
+    return `<div class="model-bar-item">
+      <div class="model-bar-head"><span>${escapeHtml(rowLabel)}</span><span>${escapeHtml(fmtQuotaLeft(pct))}</span></div>
+      <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(pct)}" data-bar-width="${pct}%"></div></div>
+      ${resetTxt ? `<div class="quota-reset-meta">${escapeHtml(resetTxt)}</div>` : ""}
+    </div>`;
+  };
+  const renderQuotaGroup = (groupTitle: string, rows: string[]): string => {
+    const body = rows.filter(Boolean).join("");
+    if (!body) return "";
+    return `<div class="quota-group-block">
+      <div class="quota-group-header">${escapeHtml(groupTitle)}</div>
+      ${body}
+    </div>`;
+  };
+  const geminiGroupHtml = agy
+    ? renderQuotaGroup("Gemini Models", [
+        renderQuotaWindowRow(weeklyRowLabel, agy.geminiWeeklyPct, agy.geminiWeeklyResetAt),
+        renderQuotaWindowRow(fiveHourRowLabel, agy.geminiFiveHourPct, agy.geminiFiveHourResetAt ?? agy.geminiResetAt),
+      ])
+    : "";
+  const claudeGroupHtml = agy
+    ? renderQuotaGroup("Claude & GPT Models", [
+        renderQuotaWindowRow(weeklyRowLabel, agy.claudeWeeklyPct, agy.claudeWeeklyResetAt),
+        renderQuotaWindowRow(fiveHourRowLabel, agy.claudeFiveHourPct, agy.claudeFiveHourResetAt ?? agy.claudeResetAt),
+      ])
+    : "";
+
+  const agyQuotaCardHtml =
+    hasAgyQuota && (geminiGroupHtml || claudeGroupHtml)
+      ? `
     <div class="quota-card">
       <div class="quota-card-head">
         <span class="quota-card-title">${escapeHtml(t(loc, "quotaAgyCardTitle"))}</span>
         <span class="quota-pct-badge neutral">${escapeHtml(q.about.tier || "agy")}</span>
       </div>
-      ${
-        typeof agy.geminiFiveHourPct === "number"
-          ? `<div class="model-bar-item">
-              <div class="model-bar-head"><span>Gemini 5h</span><span>${fmtQuotaLeft(agy.geminiFiveHourPct)}</span></div>
-              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(roundPct(agy.geminiFiveHourPct))}" data-bar-width="${roundPct(agy.geminiFiveHourPct)}%"></div></div>
-            </div>`
-          : ""
-      }
-      ${
-        typeof agy.geminiWeeklyPct === "number"
-          ? `<div class="model-bar-item">
-              <div class="model-bar-head"><span>Gemini ${weeklyLabel}</span><span>${fmtQuotaLeft(agy.geminiWeeklyPct)}</span></div>
-              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(roundPct(agy.geminiWeeklyPct))}" data-bar-width="${roundPct(agy.geminiWeeklyPct)}%"></div></div>
-            </div>`
-          : ""
-      }
-      ${
-        typeof agy.claudeFiveHourPct === "number"
-          ? `<div class="model-bar-item">
-              <div class="model-bar-head"><span>Claude / GPT 5h</span><span>${fmtQuotaLeft(agy.claudeFiveHourPct)}</span></div>
-              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(roundPct(agy.claudeFiveHourPct))}" data-bar-width="${roundPct(agy.claudeFiveHourPct)}%"></div></div>
-            </div>`
-          : ""
-      }
-      ${
-        typeof agy.claudeWeeklyPct === "number"
-          ? `<div class="model-bar-item">
-              <div class="model-bar-head"><span>Claude / GPT ${weeklyLabel}</span><span>${fmtQuotaLeft(agy.claudeWeeklyPct)}</span></div>
-              <div class="progress-track slim"><div class="progress-fill ${getRemainingLevelClass(roundPct(agy.claudeWeeklyPct))}" data-bar-width="${roundPct(agy.claudeWeeklyPct)}%"></div></div>
-            </div>`
-          : ""
-      }
+      ${geminiGroupHtml}
+      ${claudeGroupHtml}
     </div>`
-    : "";
+      : "";
 
   quotaBody.innerHTML = `
     ${
@@ -4799,28 +4882,32 @@ function renderQuota(q: QuotaState): void {
     <div class="quota-card">
       <div class="quota-card-head">
         <span class="quota-card-title">${escapeHtml(t(loc, "quotaDailyTitle", { date: q.dailyDate }))}</span>
-        <span class="quota-pct-badge ${hasDailyLimit ? dailyRemainingLevel : "neutral"}">
-          ${hasDailyLimit ? escapeHtml(fmtQuotaLeft(dailyRemainingPct)) : escapeHtml(t(loc, "quotaMeasuring"))}
-        </span>
+        ${
+          hasAgyQuota
+            ? `<span class="quota-pct-badge neutral">${formatNum(q.dailyRequests)}${escapeHtml(t(loc, "quotaRequestsUnit"))}</span>`
+            : `<span class="quota-pct-badge ${hasDailyLimit ? dailyRemainingLevel : "neutral"}">
+                ${hasDailyLimit ? escapeHtml(fmtQuotaLeft(dailyRemainingPct)) : escapeHtml(t(loc, "quotaMeasuring"))}
+              </span>`
+        }
       </div>
       ${
-        hasDailyLimit
+        !hasAgyQuota && hasDailyLimit
           ? `<div class="progress-track">
               <div class="progress-fill ${dailyRemainingLevel}" data-bar-width="${dailyRemainingPct}%"></div>
             </div>`
           : ""
       }
       <div class="quota-subgrid">
-        <span>${escapeHtml(t(loc, "quotaRequestsLabel"))} <strong>${formatNum(q.dailyRequests)}${q.dailyLimit ? ` / ${formatNum(q.dailyLimit)}` : escapeHtml(t(loc, "quotaRequestsUnit"))}</strong></span>
+        <span>${escapeHtml(t(loc, "quotaRequestsLabel"))} <strong>${formatNum(q.dailyRequests)}${!hasAgyQuota && q.dailyLimit ? ` / ${formatNum(q.dailyLimit)}` : escapeHtml(t(loc, "quotaRequestsUnit"))}</strong></span>
         ${
-          dailyRemaining !== null
+          !hasAgyQuota && dailyRemaining !== null
             ? `<span>${escapeHtml(t(loc, "quotaRemainingEst"))} <strong>${formatNum(dailyRemaining)}${escapeHtml(t(loc, "quotaRequestsUnit"))}</strong></span>`
-            : `<span>${escapeHtml(t(loc, "quotaTierCap"))} <strong>${escapeHtml(localizedDailyLimitLabel)}</strong></span>`
+            : `<span>${escapeHtml(t(loc, "quotaDailyTokens"))} <strong>${formatNum(q.dailyTokens)}</strong></span>`
         }
       </div>
       <div class="quota-subgrid">
         <span>${escapeHtml(t(loc, "quotaPlanLimit"))} <strong>${escapeHtml(localizedDailyLimitLabel)}</strong></span>
-        <span>${escapeHtml(t(loc, "quotaDailyTokens"))} <strong>${formatNum(q.dailyTokens)}</strong></span>
+        ${!hasAgyQuota && dailyRemaining !== null ? `<span>${escapeHtml(t(loc, "quotaDailyTokens"))} <strong>${formatNum(q.dailyTokens)}</strong></span>` : ""}
       </div>
     </div>
 

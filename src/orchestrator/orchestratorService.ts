@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
 import type { UiLocale } from "../shared/i18n.js";
@@ -63,16 +64,25 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     return normalizePermissionPolicy({
       allowWorkspaceFiles: cfg.get<boolean>("allowWorkspaceFiles", true),
       allowOutsideWorkspaceFiles: cfg.get<boolean>("allowOutsideWorkspaceFiles", false),
+      allowFileEdit: cfg.get<boolean>("allowFileEdit", true),
+      allowFileDelete: cfg.get<boolean>("allowFileDelete", false),
       dbAccessMode: cfg.get<"readonly" | "readwrite">("dbAccessMode", "readonly"),
       doFirstAskLess: cfg.get<boolean>("doFirstAskLess", true),
       turboNoQuestion: this.getIsTurboMode(),
     });
   }
 
-  syncPolicyToWorkspace(): void {
+  syncPolicyToWorkspace(onlyIfGuardActive: boolean = false): void {
     const root = this.getWorkspaceRoot();
     if (!root) return;
     try {
+      if (
+        onlyIfGuardActive &&
+        !fs.existsSync(path.join(root, ".agy-run")) &&
+        !fs.existsSync(path.join(root, ".agents", "scripts", "agy-harness-guard.js"))
+      ) {
+        return;
+      }
       writeActivePolicyFile(root, this.getPermissionPolicy());
     } catch {
       // Non-fatal if workspace is read-only
@@ -102,6 +112,26 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
         callbacks: {
           onStateChanged: () => this.emitSnapshot(),
           onProgress: () => this.emitSnapshot(),
+          onUsageRecorded: (usage, model) => {
+            const nextQuota = this.quotaTracker.recordExternalUsage({
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              cachedReadTokens: usage.cachedReadTokens,
+              thoughtTokens: usage.thoughtTokens,
+              totalTokens: usage.totalTokens,
+              model,
+              countsAsRequest: true,
+            });
+            this.emit("quotaChanged", nextQuota);
+          },
+          onLiveContextUpdated: (contextTokens) => {
+            const nextQuota = this.quotaTracker.updateContextWindow(contextTokens, 0);
+            this.emit("quotaChanged", nextQuota);
+          },
+          onQuotaError: (errorMessage) => {
+            const nextQuota = this.quotaTracker.recordPossibleQuotaError(errorMessage);
+            this.emit("quotaChanged", nextQuota);
+          },
           getGovernorDecision: async () => this.refreshGovernor(),
           onBeforeSkillsStage: async () => {
             this.bootstrapSkills();
@@ -116,7 +146,10 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
           isTurboMode: () => this.getIsTurboMode(),
         },
       });
-      this.scheduler.hydrateLatestUnfinishedRun();
+      const hydrated = this.scheduler.hydrateLatestUnfinishedRun();
+      if (hydrated) {
+        this.quotaTracker.hydrateFromActiveRun(hydrated);
+      }
     }
     return this.scheduler;
   }

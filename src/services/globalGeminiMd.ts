@@ -28,19 +28,28 @@ const ALL_DYNAMIC_POLICY_KEYS = (() => {
   for (const mode of ["ja", "en", "vi"] as const) {
     for (const allowWs of [true, false]) {
       for (const allowOut of [true, false]) {
-        for (const dbMode of ["readonly", "readwrite"] as const) {
-          for (const doFirst of [true, false]) {
-            keys.push(
-              ...buildPermissionRuleLines(
-                {
-                  allowWorkspaceFiles: allowWs,
-                  allowOutsideWorkspaceFiles: allowOut,
-                  dbAccessMode: dbMode,
-                  doFirstAskLess: doFirst,
-                },
-                mode
-              )
-            );
+        for (const allowEdit of [true, false]) {
+          for (const allowDel of [true, false]) {
+            for (const dbMode of ["readonly", "readwrite"] as const) {
+              for (const doFirst of [true, false]) {
+                for (const turbo of [false, true]) {
+                  keys.push(
+                    ...buildPermissionRuleLines(
+                      {
+                        allowWorkspaceFiles: allowWs,
+                        allowOutsideWorkspaceFiles: allowOut,
+                        allowFileEdit: allowEdit,
+                        allowFileDelete: allowDel,
+                        dbAccessMode: dbMode,
+                        doFirstAskLess: doFirst,
+                        turboNoQuestion: turbo,
+                      },
+                      mode
+                    )
+                  );
+                }
+              }
+            }
           }
         }
       }

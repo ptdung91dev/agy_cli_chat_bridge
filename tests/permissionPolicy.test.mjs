@@ -129,6 +129,78 @@ describe("permissionPolicy & smart guard", () => {
         runGuard({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "write_file", args: { Path: path.join(ws, "a.ts") } } }).decision,
         "deny"
       );
+
+      // READ commands stay allowed even when all file mutations (EDIT & DELETE) & scopes are off
+      writePolicy({
+        allowWorkspaceFiles: false,
+        allowOutsideWorkspaceFiles: false,
+        allowFileEdit: false,
+        allowFileDelete: false,
+        dbAccessMode: "readonly",
+        turboNoQuestion: false,
+      });
+      assert.deepEqual(
+        runGuard({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "run_command", args: { CommandLine: "Get-Content package.json" } } }),
+        {}
+      );
+
+      // Turbo opens workspace + outside scopes automatically, while STILL enforcing independent EDIT and DELETE
+      writePolicy({
+        allowWorkspaceFiles: false,
+        allowOutsideWorkspaceFiles: false,
+        allowFileEdit: false,
+        allowFileDelete: false,
+        dbAccessMode: "readonly",
+        turboNoQuestion: true,
+      });
+      assert.equal(
+        runGuard({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "write_file", args: { Path: outsideFile } } }).decision,
+        "deny"
+      );
+      assert.equal(
+        runGuard({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "run_command", args: { CommandLine: "Remove-Item -LiteralPath src/a.ts" } } }).decision,
+        "deny"
+      );
+
+      // Turbo + EDIT=true + DELETE=false allows outside writes but still blocks delete
+      writePolicy({
+        allowWorkspaceFiles: false,
+        allowOutsideWorkspaceFiles: false,
+        allowFileEdit: true,
+        allowFileDelete: false,
+        dbAccessMode: "readonly",
+        turboNoQuestion: true,
+      });
+      assert.deepEqual(
+        runGuard({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "write_file", args: { Path: outsideFile } } }),
+        {}
+      );
+      assert.deepEqual(
+        runGuard({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "write_file", args: { Path: path.join(ws, "a.ts") } } }),
+        {}
+      );
+      assert.equal(
+        runGuard({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "run_command", args: { CommandLine: "Remove-Item -LiteralPath a.ts" } } }).decision,
+        "deny"
+      );
+
+      // Independent DELETE=true + EDIT=false allows delete but blocks write_file/Set-Content
+      writePolicy({
+        allowWorkspaceFiles: true,
+        allowOutsideWorkspaceFiles: false,
+        allowFileEdit: false,
+        allowFileDelete: true,
+        dbAccessMode: "readonly",
+        turboNoQuestion: false,
+      });
+      assert.equal(
+        runGuard({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "write_file", args: { Path: path.join(ws, "a.ts") } } }).decision,
+        "deny"
+      );
+      assert.deepEqual(
+        runGuard({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "run_command", args: { CommandLine: "Remove-Item -LiteralPath a.ts" } } }),
+        {}
+      );
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }

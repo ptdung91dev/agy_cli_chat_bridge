@@ -123,9 +123,13 @@ export interface AgyQuotaSummary {
   geminiFiveHourPct?: number;
   geminiWeeklyPct?: number;
   geminiResetAt?: string;
+  geminiFiveHourResetAt?: string;
+  geminiWeeklyResetAt?: string;
   claudeFiveHourPct?: number;
   claudeWeeklyPct?: number;
   claudeResetAt?: string;
+  claudeFiveHourResetAt?: string;
+  claudeWeeklyResetAt?: string;
   updatedAt?: string;
 }
 

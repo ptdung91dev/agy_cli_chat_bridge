@@ -460,7 +460,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
   let subView: "graph" | "console" = "graph";
   let consoleFilter = "ALL";
   let promptOpen = false;
-  let selectedNodeId: string | null = LEAD_NODE_ID;
+  let selectedNodeId: string | null = null;
   let inspTab: "io" | "errors" | "tools" = "io";
   let inspUserPickedTab = false;
   let inspBodyCollapsed = false;
@@ -1480,11 +1480,11 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const isNewRun = Boolean(run && run.runId !== lastRunIdRendered);
     if (run && isNewRun) {
       lastRunIdRendered = run.runId;
-      selectedNodeId = LEAD_NODE_ID;
+      selectedNodeId = null;
       consoleFilter = "ALL";
     }
     if (run && selectedNodeId !== null && selectedNodeId !== LEAD_NODE_ID && !run.agents?.some((a) => a.id === selectedNodeId)) {
-      selectedNodeId = LEAD_NODE_ID;
+      selectedNodeId = null;
     }
 
     // Dock slot (stop-rollback & escalations)
@@ -1652,6 +1652,8 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     });
 
     if (!run) {
+      lastRunIdRendered = null;
+      selectedNodeId = null;
       // Reuse persistent filter bar DOM so typing in search/date inputs never loses focus
       let idleWrap = host.querySelector<HTMLElement>("[data-h-idle-shell]");
       if (!idleWrap) {

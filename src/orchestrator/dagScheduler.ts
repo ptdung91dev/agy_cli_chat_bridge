@@ -34,7 +34,9 @@ import {
 } from "./specValidator.js";
 import {
   buildPermissionRuleLines,
+  DEFAULT_PERMISSION_POLICY,
   isDbMutatingCommand,
+  resolveEffectiveFilePermissions,
   type PermissionPolicy,
 } from "../shared/permissionPolicy.js";
 import { formatCompactTokens } from "../shared/chatFeatures.js";
@@ -271,6 +273,12 @@ const ACCEPTANCE_JSON_SCHEMA: Record<string, unknown> = {
 export interface DagSchedulerCallbacks {
   onStateChanged?: (state: RunState) => void;
   onProgress?: (state: RunState) => void;
+  onUsageRecorded?: (
+    usage: { inputTokens: number; outputTokens: number; cachedReadTokens: number; thoughtTokens: number; totalTokens: number },
+    model?: string
+  ) => void;
+  onLiveContextUpdated?: (contextTokens: number, taskId: string) => void;
+  onQuotaError?: (errorMessage: string) => void;
   getGovernorDecision?: () => Promise<GovernorDecision>;
   onBeforeSkillsStage?: (state: RunState) => Promise<void>;
   onRetrospective?: (state: RunState) => Promise<void>;
@@ -435,14 +443,22 @@ const AC_CONTROL_PLANE_CMD_REGEX =
   /(^|[\s'"\\/>;=])(?:\.agy-run|\.git)(?:[\\/]|$|\s|['"`;|&)])/i;
 const AC_DYNAMIC_EVAL_REGEX =
   /(?:^|[;|&(`"'\r\n]\s*)(?:invoke-expression|iex)\b/i;
-const AC_SHELL_WRITE_REGEX =
-  /(?:^|[\s;|&(`])(?:set-content|add-content|clear-content|out-file|new-item|remove-item|rename-item|copy-item|move-item|tee-object|rm\s+-rf|del\s+\/)\b|(?:^|[;|&(`\r\n]\s*)(?:sc|ac|ni|ri|rm|del|erase|cp|mv|ren|rd|rmdir|md|mkdir|clc|rni|tee)\s+|\b(?:invoke-webrequest|iwr|invoke-restmethod|irm)\b[^\r\n;|&]*\s+-outf(?:i(?:l(?:e)?)?)?(?:\s|:|=)|\bcurl(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output(?:\s|=)|-o(?!\s|$)\S+|-o(?:\s|=))|\bwget(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output-document(?:\s|=)|-O(?!\s|$)\S+|-O(?:\s|=))|\[(?:system\.)?io\.file\]::(?:write|append|delete|move|copy|create)|\bgit\s+(?:checkout\s+--|restore\b|reset\s+--hard|clean\s+-[a-z]*f|apply\b|rm\b|mv\b|stash\s+(?:pop|drop|apply)\b)|(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>])|\/dev\/null(?=$|[\s;|&)>])|nul(?=$|[\s;|&)>]))[^\s&|>]+/i;
-const AC_INLINE_WRITE_REGEX =
-  /(?:\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdir|rmdirSync|rename|renameSync|copyFile|copyFileSync|cpSync|mkdir|mkdirSync|truncate|truncateSync|chmod|chmodSync|symlink|symlinkSync|createWriteStream|writeSync|openSync)\b|(?:\b(?:fs\.promises|fs|fsp)|require\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)(?:\.promises)?)\.(?:rm|cp|write)\s*\()/i;
-const AC_INLINE_PYTHON_WRITE_REGEX =
-  /\b(?:open\s*\([^)]*['"][wax+]|os\.(?:remove|unlink|rename|replace|makedirs|mkdir|rmdir)|shutil\.(?:rmtree|move|copy\w*)|\.write_(?:text|bytes)\s*\()/i;
-const AC_NESTED_SHELL_WRITE_REGEX =
-  /(?:^|[\s;|&('"`:])(?:set-content|add-content|clear-content|out-file|new-item|remove-item|rename-item|copy-item|move-item|tee-object|rm\s+-rf|del\s+\/)\b|(?:^|[\s;|&('"`:])(?:sc|ac|ni|ri|rm|del|erase|cp|mv|ren|rd|rmdir|md|mkdir|clc|rni|tee)\s+|\b(?:invoke-webrequest|iwr|invoke-restmethod|irm)\b[^\r\n;|&]*\s+-outf(?:i(?:l(?:e)?)?)?(?:\s|:|=)|\bcurl(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output(?:\s|=)|-o(?!\s|$)\S+|-o(?:\s|=))|\bwget(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output-document(?:\s|=)|-O(?!\s|$)\S+|-O(?:\s|=))|\[(?:system\.)?io\.file\]::(?:write|append|delete|move|copy|create)|\bgit\s+(?:checkout\s+--|restore\b|reset\s+--hard|clean\s+-[a-z]*f|apply\b|rm\b|mv\b|stash\s+(?:pop|drop|apply)\b)|(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>"'])|\/dev\/null(?=$|[\s;|&)>"'])|nul(?=$|[\s;|&)>"']))[^\s&|>"']+/i;
+const AC_SHELL_DELETE_REGEX =
+  /(?:^|[\s;|&(`{])(?:remove-item|rename-item|move-item|rm\s+-rf|del\s+\/)\b|(?:^|[;|&(`{\r\n]\s*)(?:ri|rm|del|erase|mv|ren|rd|rmdir|rni)\s+|\[(?:system\.)?io\.file\]::(?:delete|move)|\bgit\s+(?:checkout\s+--|restore\b|reset\s+--hard|clean\s+-[a-z]*f|rm\b|mv\b|stash\s+drop\b)/i;
+const AC_SHELL_EDIT_REGEX =
+  /(?:^|[\s;|&(`{])(?:set-content|add-content|clear-content|out-file|new-item|copy-item|tee-object)\b|(?:^|[;|&(`{\r\n]\s*)(?:sc|ac|ni|cp|md|mkdir|clc|tee)\s+|\b(?:invoke-webrequest|iwr|invoke-restmethod|irm)\b[^\r\n;|&]*\s+-outf(?:i(?:l(?:e)?)?)?(?:\s|:|=)|\bcurl(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output(?:\s|=)|-o(?!\s|$)\S+|-o(?:\s|=))|\bwget(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output-document(?:\s|=)|-O(?!\s|$)\S+|-O(?:\s|=))|\[(?:system\.)?io\.file\]::(?:write|append|copy|create)|\bgit\s+(?:apply\b|stash\s+(?:pop|apply)\b)|(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>])|\/dev\/null(?=$|[\s;|&)>])|nul(?=$|[\s;|&)>]))[^\s&|>]+/i;
+const AC_INLINE_DELETE_REGEX =
+  /(?:\b(?:unlink|unlinkSync|rmSync|rmdir|rmdirSync|rename|renameSync)\b|(?:\b(?:fs\.promises|fs|fsp)|require\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)(?:\.promises)?)\.rm\s*\()/i;
+const AC_INLINE_EDIT_REGEX =
+  /(?:\b(?:writeFile|writeFileSync|appendFile|appendFileSync|copyFile|copyFileSync|cpSync|mkdir|mkdirSync|truncate|truncateSync|chmod|chmodSync|symlink|symlinkSync|createWriteStream|writeSync|openSync)\b|(?:\b(?:fs\.promises|fs|fsp)|require\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)(?:\.promises)?)\.(?:cp|write)\s*\()/i;
+const AC_INLINE_PYTHON_DELETE_REGEX =
+  /\b(?:os\.(?:remove|unlink|rename|replace|rmdir)|shutil\.(?:rmtree|move))\b/i;
+const AC_INLINE_PYTHON_EDIT_REGEX =
+  /\b(?:open\s*\([^)]*['"][wax+]|os\.makedirs|os\.mkdir|shutil\.copy\w*|\.write_(?:text|bytes)\s*\()/i;
+const AC_NESTED_SHELL_DELETE_REGEX =
+  /(?:^|[\s;|&('"`:])(?:remove-item|rename-item|move-item|rm\s+-rf|del\s+\/)\b|(?:^|[\s;|&('"`:])(?:ri|rm|del|erase|mv|ren|rd|rmdir|rni)\s+|\[(?:system\.)?io\.file\]::(?:delete|move)|\bgit\s+(?:checkout\s+--|restore\b|reset\s+--hard|clean\s+-[a-z]*f|rm\b|mv\b|stash\s+drop\b)/i;
+const AC_NESTED_SHELL_EDIT_REGEX =
+  /(?:^|[\s;|&('"`:])(?:set-content|add-content|clear-content|out-file|new-item|copy-item|tee-object)\b|(?:^|[\s;|&('"`:])(?:sc|ac|ni|cp|md|mkdir|clc|tee)\s+|\b(?:invoke-webrequest|iwr|invoke-restmethod|irm)\b[^\r\n;|&]*\s+-outf(?:i(?:l(?:e)?)?)?(?:\s|:|=)|\bcurl(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output(?:\s|=)|-o(?!\s|$)\S+|-o(?:\s|=))|\bwget(?:\.exe)?\b[^\r\n;|&]*\s+(?:--output-document(?:\s|=)|-O(?!\s|$)\S+|-O(?:\s|=))|\[(?:system\.)?io\.file\]::(?:write|append|copy|create)|\bgit\s+(?:apply\b|stash\s+(?:pop|apply)\b)|(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>"'])|\/dev\/null(?=$|[\s;|&)>"'])|nul(?=$|[\s;|&)>"']))[^\s&|>"']+/i;
 
 function sanitizeArtifactId(id: string): string {
   return String(id || "item").replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -555,9 +571,9 @@ export function getAcceptanceCommandBlockReason(
 ): string | null {
   const cmd = String(command || "").trim();
   if (!cmd) return null;
-  const dbMode = policy?.dbAccessMode ?? "readonly";
-  const allowOutside = policy?.allowOutsideWorkspaceFiles ?? false;
-  const allowWorkspace = policy?.allowWorkspaceFiles ?? true;
+  const effPolicy = policy ?? DEFAULT_PERMISSION_POLICY;
+  const dbMode = effPolicy.dbAccessMode ?? "readonly";
+  const eff = resolveEffectiveFilePermissions(effPolicy);
 
   if (/(?:^|[\s;|&(])(?:powershell|pwsh)(?:\.exe)?(?:\s+[^\r\n;|&]*?)?\s+-(?:e|ec|enc|encodedcommand)\b/i.test(cmd)) {
     return "Blocked by safety rule: encoded PowerShell acceptance commands are not allowed.";
@@ -571,39 +587,53 @@ export function getAcceptanceCommandBlockReason(
   }
 
   const unquoted = stripQuotedForPolicy(cmd);
-  const hasInlineWrite =
-    /(?:^|[\s;|&(])node(?:\.exe)?(?:\s+[^\r\n;|&]*?)?\s+(?:-[ep]|--eval|--print)\b/i.test(cmd) &&
-    AC_INLINE_WRITE_REGEX.test(cmd);
-  const hasPythonWrite =
-    /(?:^|[\s;|&(])python(?:\d+(?:\.\d+)*)?(?:\.exe)?(?:\s+[^\r\n;|&]*?)?\s+-c\b/i.test(cmd) &&
-    AC_INLINE_PYTHON_WRITE_REGEX.test(cmd);
-  const hasNestedShellWrite =
-    /(?:^|[\s;|&(])(?:(?:powershell|pwsh)(?:\.exe)?\b[^\r\n;|&]*\s+(?:-c|-command)\b|cmd(?:\.exe)?\b[^\r\n;|&]*\s+\/[ck]\b|(?:bash|sh)(?:\.exe)?\b[^\r\n;|&]*\s+-c\b)/i.test(cmd) &&
-    (AC_SHELL_WRITE_REGEX.test(cmd) ||
-      AC_NESTED_SHELL_WRITE_REGEX.test(cmd) ||
-      AC_INLINE_WRITE_REGEX.test(cmd) ||
-      AC_INLINE_PYTHON_WRITE_REGEX.test(cmd));
-  const hasWriteOp =
-    AC_SHELL_WRITE_REGEX.test(unquoted) ||
-    hasInlineWrite ||
-    hasPythonWrite ||
-    hasNestedShellWrite;
+  const nodePrefix =
+    /(?:^|[\s;|&(])node(?:\.exe)?(?:\s+[^\r\n;|&]*?)?\s+(?:-[ep]|--eval|--print)\b/i.test(cmd);
+  const pyPrefix =
+    /(?:^|[\s;|&(])python(?:\d+(?:\.\d+)*)?(?:\.exe)?(?:\s+[^\r\n;|&]*?)?\s+-c\b/i.test(cmd);
+  const nestedWrapper =
+    /(?:^|[\s;|&(])(?:(?:powershell|pwsh)(?:\.exe)?\b[^\r\n;|&]*\s+(?:-c|-command)\b|cmd(?:\.exe)?\b[^\r\n;|&]*\s+\/[ck]\b|(?:bash|sh)(?:\.exe)?\b[^\r\n;|&]*\s+-c\b)/i.test(cmd);
 
-  if (hasWriteOp) {
+  const hasEditOp =
+    AC_SHELL_EDIT_REGEX.test(unquoted) ||
+    (nodePrefix && AC_INLINE_EDIT_REGEX.test(cmd)) ||
+    (pyPrefix && AC_INLINE_PYTHON_EDIT_REGEX.test(cmd)) ||
+    (nestedWrapper &&
+      (AC_SHELL_EDIT_REGEX.test(cmd) ||
+        AC_NESTED_SHELL_EDIT_REGEX.test(cmd) ||
+        AC_INLINE_EDIT_REGEX.test(cmd) ||
+        AC_INLINE_PYTHON_EDIT_REGEX.test(cmd)));
+  const hasDeleteOp =
+    AC_SHELL_DELETE_REGEX.test(unquoted) ||
+    (nodePrefix && AC_INLINE_DELETE_REGEX.test(cmd)) ||
+    (pyPrefix && AC_INLINE_PYTHON_DELETE_REGEX.test(cmd)) ||
+    (nestedWrapper &&
+      (AC_SHELL_DELETE_REGEX.test(cmd) ||
+        AC_NESTED_SHELL_DELETE_REGEX.test(cmd) ||
+        AC_INLINE_DELETE_REGEX.test(cmd) ||
+        AC_INLINE_PYTHON_DELETE_REGEX.test(cmd)));
+
+  if (hasEditOp || hasDeleteOp) {
     if (AC_SECRET_CMD_REGEX.test(cmd)) {
       return "Blocked by safety rule: acceptance check cannot modify secret/environment files.";
     }
     if (AC_CONTROL_PLANE_CMD_REGEX.test(cmd)) {
       return "Blocked by safety rule: acceptance check cannot modify harness control-plane directories (.agy-run/ or .git/).";
     }
-    if (!allowOutside) {
+    if (!eff.outsideScope) {
       const externalTarget = findOutsidePathToken(cmd, workspaceRoot);
       if (externalTarget) {
         return `Blocked by safety rule: acceptance check cannot modify path outside workspace ('${externalTarget}').`;
       }
     }
-    if (!allowWorkspace) {
+    if (!eff.workspaceScope) {
       return "Blocked by safety rule: workspace file writes are currently disabled in Settings.";
+    }
+    if (hasEditOp && !eff.allowEdit) {
+      return "Blocked by safety rule: file editing/creation (EDIT) is disabled in Settings.";
+    }
+    if (hasDeleteOp && !eff.allowDelete) {
+      return "Blocked by safety rule: file deletion/move (DELETE) is disabled in Settings.";
     }
   }
   return null;
@@ -1435,13 +1465,24 @@ export class DagScheduler {
             this.lastProgressEmitAt = now;
             this.options.callbacks?.onProgress?.(state);
           }
-        } else if (stepType === "agent_response" && stepState === "ACTIVE") {
-          const key = `${stepIdx}:resp`;
-          if (lastLoggedStep.get(taskId) !== key) {
-            lastLoggedStep.set(taskId, key);
-            const msg = this.escCopy("Generating structured output...", "Đang tạo kết quả...", "出力を生成中...");
-            if (agent) agent.currentActivity = msg;
-            this.recordActivity(state, taskId, "info", `${taskId}: ${msg}`, "active");
+        } else if (stepType === "agent_response") {
+          const u = su.usage && typeof su.usage === "object" ? (su.usage as Record<string, unknown>) : null;
+          if (u) {
+            const inTok = typeof u.input_tokens === "number" ? u.input_tokens : 0;
+            const cacheTok = typeof u.cache_read_tokens === "number" ? u.cache_read_tokens : 0;
+            const ctxTok = inTok + cacheTok;
+            if (ctxTok > 0) {
+              this.options.callbacks?.onLiveContextUpdated?.(ctxTok, taskId);
+            }
+          }
+          if (stepState === "ACTIVE") {
+            const key = `${stepIdx}:resp`;
+            if (lastLoggedStep.get(taskId) !== key) {
+              lastLoggedStep.set(taskId, key);
+              const msg = this.escCopy("Generating structured output...", "Đang tạo kết quả...", "出力を生成中...");
+              if (agent) agent.currentActivity = msg;
+              this.recordActivity(state, taskId, "info", `${taskId}: ${msg}`, "active");
+            }
           }
         }
       }
@@ -1808,17 +1849,25 @@ export class DagScheduler {
 
   private addUsage(
     state: RunState,
-    u: { inputTokens: number; outputTokens: number; cachedReadTokens: number; thoughtTokens: number; totalTokens: number }
+    u: { inputTokens: number; outputTokens: number; cachedReadTokens: number; thoughtTokens: number; totalTokens: number },
+    model?: string
   ): void {
     state.usage.inputTokens += u.inputTokens;
     state.usage.outputTokens += u.outputTokens;
     state.usage.cachedReadTokens += u.cachedReadTokens;
     state.usage.thoughtTokens += u.thoughtTokens;
     state.usage.totalTokens += u.totalTokens;
+    this.options.callbacks?.onUsageRecorded?.(u, model);
     const sessionTokens = state.usage.totalTokens - this.sessionBaselineTokens;
     if (!this.isTurboMode() && sessionTokens > this.maxRunTokens && !this.stopRequested) {
       this.checkCircuitBreakers(state);
     }
+  }
+
+  private handleQuotaExceededNotice(rawError?: string): string {
+    const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
+    this.options.callbacks?.onQuotaError?.(rawError?.trim() || msg);
+    return msg;
   }
 
   private setStage(state: RunState, stage: RunStage): void {
@@ -2544,7 +2593,7 @@ export class DagScheduler {
         onPid: (pid) => this.attachAgentPid(state, triageId, pid),
       });
       tokensUsed = res.usage.totalTokens;
-      this.addUsage(state, res.usage);
+      this.addUsage(state, res.usage, leadModel);
 
       if (this.manuallyStoppedTasks.delete(`${state.runId}::${triageId}`)) {
         this.finishAgent(state, triageId, "stopped", tokensUsed, this.escCopy("Stopped by user", "Đã dừng", "停止済"));
@@ -2559,7 +2608,7 @@ export class DagScheduler {
         return false;
       }
       if (res.quotaExceeded) {
-        const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
+        const msg = this.handleQuotaExceededNotice(res.error);
         this.finishAgent(state, triageId, "stopped", tokensUsed, this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限"));
         state.activeWorker = undefined;
         state.lastError = msg;
@@ -2724,6 +2773,16 @@ export class DagScheduler {
   }
 
   private async runSpecStage(state: RunState, workerModel: string, reviewerModel: string): Promise<boolean> {
+    if (!state.specHash && state.agents) {
+      // Clear stale G1 spec/skeptic error history from any prior aborted attempt so counts don't stack across resumes
+      for (const a of state.agents) {
+        if (a.id.startsWith("spec-r") || a.id.startsWith("spec-skeptic-r")) {
+          a.errorDetails = undefined;
+          a.errorCount = undefined;
+          a.recovered = false;
+        }
+      }
+    }
     let maxRounds = 2;
     let specWriterConvId: string | undefined =
       state.triage?.conversationId && workerModel === reviewerModel
@@ -2770,6 +2829,8 @@ export class DagScheduler {
             feedback ? `\nFix these issues from previous round:\n${feedback}` : "",
             `\nRules: Do NOT modify source files. Only inspect real files in workspace and output the exact Spec JSON.`,
             `Auto-pick the best-fitting design/UI/tech option for this project and keep openQuestions EMPTY unless blocked by missing secrets/credentials or direct contradiction. Keep acceptance check commands short and Windows PowerShell 5.1-safe (use ';' instead of '&&' or '||').`,
+            `For workspace paths containing brackets like '[id]' or '[slug]', ALWAYS use PowerShell '-LiteralPath' (e.g. 'Test-Path -LiteralPath ...', 'Get-Content -LiteralPath ...') or Node fs so PowerShell does not parse '[...]' as a wildcard.`,
+            `Every 'command' AC MUST test concrete new/changed behavior or symbols; NEVER write ACs that only check Test-Path or match pre-existing identifiers in unmodified code.`,
             `NEVER use raw 'git status' checks as acceptance criteria (the user may already have unrelated dirty files in the working tree); verify only files created or modified by this run.`,
             `SELF-ASSESS COMPLEXITY in 'complexity' based on the real files you inspected (NOT prompt length):`,
             `- tier 'small' (score 1-3): focused bug fix or small UI tweak touching 1-3 files with clear low risk -> set skipSpecReview=true, skipFinalAcceptor=true, suggestedMaxReviewRounds=1, and include 1-2 ready-to-run tasks in 'suggestedTasks' (with valid non-empty ownedPaths, forbiddenPaths, requirementIds, dependsOn, brief) so the separate Planner CLI can be skipped.`,
@@ -2833,7 +2894,7 @@ export class DagScheduler {
       if (res.conversationId && res.exitCode === 0 && !res.timedOut && !res.quotaExceeded) {
         specWriterConvId = res.conversationId;
       }
-      this.addUsage(state, res.usage);
+      this.addUsage(state, res.usage, workerModel);
       if (this.manuallyStoppedTasks.delete(`${state.runId}::${specTaskId}`)) {
         this.finishAgent(state, specTaskId, "stopped", res.usage.totalTokens, this.escCopy("Stopped by user", "Đã dừng", "停止済"));
         if (!TERMINAL_OR_PAUSED_STAGES.has(state.stage)) {
@@ -2848,7 +2909,7 @@ export class DagScheduler {
       }
 
       if (res.quotaExceeded) {
-        const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
+        const msg = this.handleQuotaExceededNotice(res.error);
         this.finishAgent(state, specTaskId, "stopped", res.usage.totalTokens, this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限"));
         state.activeWorker = undefined;
         state.lastError = msg;
@@ -2994,9 +3055,11 @@ export class DagScheduler {
         const specRefText = JSON.stringify(spec, null, 2);
         const isWarmSkepticRetry = Boolean(specReviewerConvId && round > 1);
         const skepticPromptBase = isWarmSkepticRetry
-          ? `Round ${round} delta re-check of updated Spec JSON. Focus ONLY on whether prior blocker/major findings are resolved and check any newly modified lines.\n\nUPDATED SPEC:\n${specRefText}`
-          : specRefText.length > 18000
-            ? `Act as independent Tech Reviewer. Read '${specFilePath}' and find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable ACs with concrete evidence.`
+          ? specRefText.length > 12000
+            ? `Round ${round} delta re-check of updated Spec JSON. Read '${specFilePath}' via read_file. Focus ONLY on whether prior blocker/major findings are resolved and check any newly modified parts.`
+            : `Round ${round} delta re-check of updated Spec JSON. Focus ONLY on whether prior blocker/major findings are resolved and check any newly modified lines.\n\nUPDATED SPEC:\n${specRefText}`
+          : specRefText.length > 12000
+            ? `Act as independent Tech Reviewer. Read '${specFilePath}' via read_file and find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable ACs with concrete evidence.`
             : `Act as independent Tech Reviewer. Find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable ACs with concrete evidence.\n\nSPEC:\n${specRefText}`;
         const skepticPrompt = attachmentsBlock
           ? `${skepticPromptBase}\n\n${attachmentsBlock}`
@@ -3017,7 +3080,7 @@ export class DagScheduler {
         if (skepticRes.conversationId && skepticRes.exitCode === 0 && !skepticRes.timedOut && !skepticRes.quotaExceeded) {
           specReviewerConvId = skepticRes.conversationId;
         }
-        this.addUsage(state, skepticRes.usage);
+        this.addUsage(state, skepticRes.usage, reviewerModel);
         if (this.manuallyStoppedTasks.delete(`${state.runId}::${skepticId}`)) {
           this.finishAgent(state, skepticId, "stopped", skepticRes.usage.totalTokens, this.escCopy("Stopped by user", "Đã dừng", "停止済"));
           if (!TERMINAL_OR_PAUSED_STAGES.has(state.stage)) {
@@ -3031,7 +3094,7 @@ export class DagScheduler {
           return false;
         }
         if (skepticRes.quotaExceeded) {
-          const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
+          const msg = this.handleQuotaExceededNotice(skepticRes.error);
           this.finishAgent(state, skepticId, "stopped", skepticRes.usage.totalTokens, this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限"));
           state.activeWorker = undefined;
           state.lastError = msg;
@@ -3261,7 +3324,7 @@ export class DagScheduler {
       if (res.conversationId && res.exitCode === 0 && !res.timedOut && !res.quotaExceeded) {
         plannerConvId = res.conversationId;
       }
-      this.addUsage(state, res.usage);
+      this.addUsage(state, res.usage, plannerModel);
       if (this.manuallyStoppedTasks.delete(`${state.runId}::planner`)) {
         this.finishAgent(state, "planner", "stopped", res.usage.totalTokens, this.escCopy("Stopped by user", "Đã dừng", "停止済"));
         if (!TERMINAL_OR_PAUSED_STAGES.has(state.stage)) {
@@ -3276,7 +3339,7 @@ export class DagScheduler {
       }
 
       if (res.quotaExceeded) {
-        const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
+        const msg = this.handleQuotaExceededNotice(res.error);
         this.finishAgent(state, "planner", "stopped", res.usage.totalTokens, this.escCopy("Quota paused", "Hết hạn mức", "クォータ上限"));
         state.activeWorker = undefined;
         state.lastError = msg;
@@ -3623,10 +3686,16 @@ export class DagScheduler {
       const scopeLine = workspaceWide
         ? `Workspace scope: Full workspace allowed (running solo, no parallel worker conflicts; you may create/edit any non-secret file inside the workspace, including binary assets via shell/node). Preferred focus: ${task.ownedPaths.join(", ")}.`
         : `Owned paths (ONLY edit here): ${task.ownedPaths.join(", ")}`;
+      const activePolicy = this.options.callbacks?.getPermissionPolicy?.();
+      const deleteInstruction =
+        activePolicy?.allowFileDelete === true
+          ? "To delete files inside ownedPaths, run Remove-Item -LiteralPath 'rel/path1','rel/path2' (or rm) with explicit literal paths (never variables like $var or wildcards)."
+          : "File DELETE/MOVE permission is currently disabled in Settings: do NOT delete/move/rename files via shell; if deletion is required, report NEEDS_COORDINATOR.";
       const prompt = [
         `Follow worker-execute skill. Task ID: ${task.id} (${task.title})`,
         `Shared briefing (read first to reuse prior research & avoid re-scanning): ${this.getBriefingPath(state.runId)}`,
         scopeLine,
+        deleteInstruction,
         `Forbidden paths: ${workspaceWide ? "(none inside workspace, except secrets)" : task.forbiddenPaths.join(", ") || "(none)"}`,
         task.doneCheck ? `Scoped check: ${task.doneCheck}` : "",
         `\nBrief:\n${task.brief}`,
@@ -3691,7 +3760,7 @@ export class DagScheduler {
         onEvent: this.createWorkerEventHandler(state, task.id),
         onPid: (pid) => this.attachAgentPid(state, task.id, pid),
       });
-      this.addUsage(state, res.usage);
+      this.addUsage(state, res.usage, task.model || defaultWorkerModel);
       tState.tokensUsed += res.usage.totalTokens;
       tState.conversationId = res.conversationId;
       const userDirtyForRollback = this.options.callbacks?.getUserDirtyPaths?.();
@@ -3736,7 +3805,7 @@ export class DagScheduler {
       if (res.quotaExceeded) {
         rollbackTask(this.options.workspaceRoot, state.runId, task.id, userDirtyForRollback);
         tState.status = "pending";
-        const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
+        const msg = this.handleQuotaExceededNotice(res.error);
         this.finishAgent(
           state,
           task.id,
@@ -4164,7 +4233,7 @@ export class DagScheduler {
       if (rev.conversationId && rev.exitCode === 0 && !rev.timedOut && !rev.quotaExceeded) {
         reviewerConvId = rev.conversationId;
       }
-      this.addUsage(state, rev.usage);
+      this.addUsage(state, rev.usage, reviewerModel);
       if (this.manuallyStoppedTasks.delete(`${state.runId}::${revId}`)) {
         state.reviewRound = round - 1;
         this.finishAgent(state, revId, "stopped", rev.usage.totalTokens, this.escCopy("Stopped by user", "Đã dừng", "停止済"));
@@ -4185,7 +4254,7 @@ export class DagScheduler {
 
       if (rev.quotaExceeded) {
         state.reviewRound = round - 1;
-        const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
+        const msg = this.handleQuotaExceededNotice(rev.error);
         this.finishAgent(
           state,
           revId,
@@ -4564,7 +4633,7 @@ export class DagScheduler {
       onEvent: this.createWorkerEventHandler(state, "final-acceptor"),
       onPid: (pid) => this.attachAgentPid(state, "final-acceptor", pid),
     });
-    this.addUsage(state, res.usage);
+    this.addUsage(state, res.usage, reviewerModel);
     if (this.manuallyStoppedTasks.delete(`${state.runId}::final-acceptor`)) {
       this.finishAgent(state, "final-acceptor", "stopped", res.usage.totalTokens, this.escCopy("Stopped by user", "Đã dừng", "停止済"));
       if (!TERMINAL_OR_PAUSED_STAGES.has(state.stage)) {
@@ -4578,7 +4647,7 @@ export class DagScheduler {
       return false;
     }
     if (res.quotaExceeded) {
-      const msg = this.escCopy("Paused due to quota limit.", "Tạm dừng do hết hạn mức.", "クォータ上限のため一時停止しました。");
+      const msg = this.handleQuotaExceededNotice(res.error);
       this.finishAgent(
         state,
         "final-acceptor",

@@ -1105,4 +1105,94 @@ describe("agy-harness-guard (PreToolUse & PreInvocation)", () => {
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  it("allows literal delete commands inside Harness lease ownedPaths only when allowFileDelete is enabled, while rejecting variables/wildcards/out-of-scope deletes", () => {
+    const ws = makeWorkspace();
+    const scopedEnv = { AGY_HARNESS_RUN: "run-1", AGY_HARNESS_TASK: "t-del" };
+    try {
+      fs.mkdirSync(path.join(ws, "src", "legacy"), { recursive: true });
+      fs.writeFileSync(
+        path.join(ws, ".agy-run", "active-leases.json"),
+        JSON.stringify({
+          runnerPid: process.pid,
+          leases: [
+            {
+              runId: "run-1",
+              taskId: "t-del",
+              runnerPid: process.pid,
+              ownedPaths: ["src/legacy/old1.ts", "src/legacy/old2.ts"],
+              forbiddenPaths: ["src/legacy/keep.ts"],
+              expiresAt: Date.now() + 60_000,
+            },
+          ],
+        }),
+        "utf8"
+      );
+
+      // Default allowFileDelete=false must deny Remove-Item even on ownedPaths
+      fs.writeFileSync(
+        path.join(ws, ".agy-run", "active-policy.json"),
+        JSON.stringify({
+          allowWorkspaceFiles: true,
+          allowOutsideWorkspaceFiles: false,
+          allowFileEdit: true,
+          allowFileDelete: false,
+          dbAccessMode: "readonly",
+          turboNoQuestion: true,
+        }),
+        "utf8"
+      );
+      const deniedByDefault = runGuard(
+        {
+          hookEventName: "PreToolUse",
+          cwd: ws,
+          toolCall: { name: "run_command", args: { CommandLine: "Remove-Item -LiteralPath 'src/legacy/old1.ts','src/legacy/old2.ts' -Force" } },
+        },
+        scopedEnv
+      );
+      assert.equal(deniedByDefault.decision, "deny");
+      assert.match(deniedByDefault.reason, /DELETE/i);
+
+      // When allowFileDelete=true, explicit literal paths inside ownedPaths succeed
+      fs.writeFileSync(
+        path.join(ws, ".agy-run", "active-policy.json"),
+        JSON.stringify({
+          allowWorkspaceFiles: true,
+          allowOutsideWorkspaceFiles: false,
+          allowFileEdit: true,
+          allowFileDelete: true,
+          dbAccessMode: "readonly",
+          turboNoQuestion: true,
+        }),
+        "utf8"
+      );
+      const allowedLiteral = runGuard(
+        {
+          hookEventName: "PreToolUse",
+          cwd: ws,
+          toolCall: { name: "run_command", args: { CommandLine: "Remove-Item -LiteralPath 'src/legacy/old1.ts','src/legacy/old2.ts' -ErrorAction:SilentlyContinue -Force" } },
+        },
+        scopedEnv
+      );
+      assert.deepEqual(allowedLiteral, {});
+
+      // Variables ($d, $l), wildcards, -Recurse, out-of-scope, forbidden, and control-plane deletes stay denied
+      for (const badCmd of [
+        `$d='src/legacy'; Remove-Item -LiteralPath "$d/old1.ts"`,
+        `Remove-Item src/legacy/*.ts`,
+        `Remove-Item -LiteralPath 'src/legacy/old1.ts' -Recurse`,
+        `Remove-Item -LiteralPath 'src/legacy/keep.ts'`,
+        `Remove-Item -LiteralPath 'src/other.ts'`,
+        `Remove-Item -LiteralPath '.git/config'`,
+      ]) {
+        const res = runGuard(
+          { hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "run_command", args: { CommandLine: badCmd } } },
+          scopedEnv
+        );
+        assert.equal(res.decision, "deny", `Expected deny for Harness delete: ${badCmd}`);
+      }
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
 });
