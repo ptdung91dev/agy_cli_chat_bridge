@@ -980,5 +980,37 @@ describe("Harness inline chat integration & live events", () => {
     fakeRun.stage = "COMPLETED";
     const afterComplete = getNodeErrorInfo(fakeRun, verifyNode);
     assert.equal(afterComplete.isRecovered, true);
+
+    // Completed non-verify node with only a transient read_file miss shows 0 error badge
+    const acceptorNode = {
+      id: "final-acceptor",
+      role: "acceptor",
+      title: "Final Acceptor",
+      waveIndex: 900,
+      status: "completed",
+      dependsOn: [],
+      ownedPaths: ["read-only"],
+      tokens: 0,
+      tools: [{ key: "rf1", name: "read_file", target: ".agy-run/run-1/evidence/R2-AC1.txt", status: "error" }],
+    };
+    const acceptorInfo = getNodeErrorInfo(fakeRun, acceptorNode);
+    assert.equal(acceptorInfo.errorCount, 0);
+    assert.deepEqual(acceptorInfo.errorDetails, []);
+
+    // Non-read_file tool errors or failed nodes still report errors (regardless of tool order)
+    acceptorNode.tools.push({ key: "rc1", name: "run_command", target: "npm test", status: "error" });
+    assert.equal(getNodeErrorInfo(fakeRun, acceptorNode).errorCount, 1);
+
+    const reversedOrderNode = {
+      ...acceptorNode,
+      tools: [
+        { key: "rc1", name: "run_command", target: "npm test", status: "error" },
+        { key: "rf1", name: "read_file", target: ".agy-run/run-1/evidence/R2-AC1.txt", status: "error" },
+      ],
+    };
+    assert.equal(getNodeErrorInfo(fakeRun, reversedOrderNode).errorCount, 1);
+
+    const failedReaderNode = { ...acceptorNode, status: "failed", tools: [{ key: "rf2", name: "read_file", target: "missing.ts", status: "error" }] };
+    assert.equal(getNodeErrorInfo(fakeRun, failedReaderNode).errorCount, 1);
   });
 });

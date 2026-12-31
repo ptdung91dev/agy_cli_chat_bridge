@@ -459,6 +459,60 @@ describe("specValidator & DAG scheduling", () => {
         wsGit
       );
       assert.ok(megaRegexIssues.some((i) => i.code === "BRITTLE_MEGA_REGEX_AC"));
+
+      const badNodeEvalIssues = validateSpec(
+        {
+          ...smallSpec,
+          requirements: [
+            {
+              id: "R1",
+              text: "CSS check",
+              priority: "must",
+              changeLocations: [{ path: "a.ts", kind: "modify" }],
+              acceptance: [
+                {
+                  id: "R5-AC1",
+                  how: "command",
+                  check: String.raw`node -e "const re = new RegExp('a\\]'); if (!re.test('a]')) throw new Error('x');"`,
+                  expect: "exit 0",
+                },
+                {
+                  id: "R5-AC2",
+                  how: "command",
+                  check: `node -e "const x = (1 + ;"`,
+                  expect: "exit 0",
+                },
+              ],
+            },
+          ],
+        },
+        wsGit
+      );
+      assert.ok(badNodeEvalIssues.some((i) => i.code === "INVALID_NODE_EVAL_SYNTAX" && i.message.includes("R5-AC2")));
+
+      const validNodeEvalIssues = validateSpec(
+        {
+          ...smallSpec,
+          requirements: [
+            {
+              id: "R1",
+              text: "CSS check",
+              priority: "must",
+              changeLocations: [{ path: "a.ts", kind: "modify" }],
+              acceptance: [
+                {
+                  id: "R5-AC3",
+                  how: "command",
+                  check: `node -e 'const s = "ok"; if (!s.includes("ok")) process.exit(1);'`,
+                  expect: "exit 0",
+                },
+              ],
+            },
+          ],
+        },
+        wsGit
+      );
+      assert.ok(!validNodeEvalIssues.some((i) => i.code === "INVALID_NODE_EVAL_SYNTAX"));
     } finally {
       fs.rmSync(wsGit, { recursive: true, force: true });
     }

@@ -375,6 +375,10 @@ export interface RunState {
   maxReviewRounds: number;
   specRound: number;
   evidence: AcceptanceEvidence[];
+  verifiedFalsePositiveAcs?: Record<
+    string,
+    { targetFile: string; targetHash?: string; reason: string; verificationEvidence: string }
+  >;
   escalations: EscalationItem[];
   touchedFiles: string[];
   usage: RunTokenUsage;

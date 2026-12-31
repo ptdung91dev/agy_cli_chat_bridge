@@ -319,9 +319,12 @@ export function getNodeErrorInfo(
     }
   }
 
-  // 4) Failed tools summary
+  // 4) Failed tools summary (skip harmless transient read_file probes on completed nodes)
   for (const tl of node.tools || []) {
     if (tl.status === "error") {
+      if (node.status === "completed" && tl.name === "read_file") {
+        continue;
+      }
       pushUnique(`${tl.name}${tl.target ? `: ${tl.target}` : ""}`);
     }
   }

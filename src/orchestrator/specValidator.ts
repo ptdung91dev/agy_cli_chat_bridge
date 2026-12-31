@@ -440,7 +440,54 @@ export function resolveEffectiveComplexity(
   };
 }
 
-/** Hard deterministic validator for Step 0 Spec (0 tokens). */
+/** Extract JS payload from standalone `node -e "..."` or `node -e '...'` command (null if compound/unquoted). */
+export function parseStandaloneNodeEval(command: string): string | null {
+  const trimmed = String(command || "").trim();
+  const head = trimmed.match(/^node(?:\.exe)?\s+(?:-e|--eval)\s+/i);
+  if (!head) return null;
+  const start = head[0].length;
+  const quote = trimmed[start];
+  if (quote !== '"' && quote !== "'") return null;
+
+  let code = "";
+  let i = start + 1;
+  while (i < trimmed.length) {
+    const ch = trimmed[i];
+    if (quote === '"') {
+      if (ch === "\\") {
+        const next = trimmed[i + 1];
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          code += next;
+          i += 2;
+          continue;
+        }
+        code += ch;
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        if (trimmed.slice(i + 1).trim().length > 0) return null;
+        return code;
+      }
+      code += ch;
+      i++;
+    } else {
+      if (ch === "'") {
+        if (trimmed[i + 1] === "'") {
+          code += "'";
+          i += 2;
+          continue;
+        }
+        if (trimmed.slice(i + 1).trim().length > 0) return null;
+        return code;
+      }
+      code += ch;
+      i++;
+    }
+  }
+  return null;
+}
+
 export function validateSpec(spec: RunSpec, workspaceRoot: string): SpecValidationIssue[] {
   const issues: SpecValidationIssue[] = [];
 
@@ -496,6 +543,23 @@ export function validateSpec(spec: RunSpec, workspaceRoot: string): SpecValidati
             message: `AC '${ac.id}' bundles too many source-grep regex assertions (>4 -match/-notmatch on Get-Content) into one command. Split into concise behavioral/compiler checks or focused invariants without brittle UI copy or anti-DRY literal requirements.`,
             path: ac.check,
           });
+        } else if (ac.how === "command") {
+          const nodeEvalCode = parseStandaloneNodeEval(ac.check);
+          if (nodeEvalCode !== null) {
+            try {
+              // Parse-only syntax check (never invoked)
+              // eslint-disable-next-line no-new-func
+              new Function(nodeEvalCode);
+            } catch (err) {
+              issues.push({
+                code: "INVALID_NODE_EVAL_SYNTAX",
+                message: `AC '${ac.id}' has invalid JS syntax in node -e (e.g. broken regex/backslash escaping): ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+                path: ac.check,
+              });
+            }
+          }
         }
       }
     }

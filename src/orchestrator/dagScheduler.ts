@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -27,12 +28,14 @@ import {
   computeSpecHash,
   filterFindingsWithEvidence,
   normalizeTriageDecision,
+  parseStandaloneNodeEval,
   pathsMayOverlap,
   resolveEffectiveComplexity,
   shouldAutoEscalateFromActualDiff,
   validateAndScheduleDag,
   validateSpec,
 } from "./specValidator.js";
+export { parseStandaloneNodeEval };
 import {
   buildPermissionRuleLines,
   DEFAULT_PERMISSION_POLICY,
@@ -315,55 +318,6 @@ export interface DagSchedulerOptions {
 interface ShellCheckHooks {
   onSpawn?: (pid: number) => void;
   onExit?: (pid: number) => void;
-}
-
-export function parseStandaloneNodeEval(command: string): string | null {
-  const trimmed = command.trim();
-  const head = trimmed.match(/^node(?:\.exe)?\s+(?:-e|--eval)\s+/i);
-  if (!head) return null;
-  const start = head[0].length;
-  const quote = trimmed[start];
-  if (quote !== '"' && quote !== "'") return null;
-
-  let code = "";
-  let i = start + 1;
-  while (i < trimmed.length) {
-    const ch = trimmed[i];
-    if (quote === '"') {
-      if (ch === "\\") {
-        const next = trimmed[i + 1];
-        if (next === '"' || next === "\\" || next === "$" || next === "`") {
-          code += next;
-          i += 2;
-          continue;
-        }
-        code += ch;
-        i++;
-        continue;
-      }
-      if (ch === '"') {
-        // Ensure nothing trails after the closing quote (no extra args, pipes, or redirects)
-        if (trimmed.slice(i + 1).trim().length > 0) return null;
-        return code;
-      }
-      code += ch;
-      i++;
-    } else {
-      if (ch === "'") {
-        // PowerShell single-quoted escaped quote ('')
-        if (trimmed[i + 1] === "'") {
-          code += "'";
-          i += 2;
-          continue;
-        }
-        if (trimmed.slice(i + 1).trim().length > 0) return null;
-        return code;
-      }
-      code += ch;
-      i++;
-    }
-  }
-  return null;
 }
 
 function runSingleShellCommand(
@@ -2852,6 +2806,8 @@ export class DagScheduler {
       }
     }
     let maxRounds = 2;
+    let allowFinalTurboPatch = true;
+    let skipSkepticForFinalPatch = false;
     let specWriterConvId: string | undefined =
       state.triage?.conversationId && workerModel === reviewerModel
         ? state.triage.conversationId
@@ -2898,7 +2854,7 @@ export class DagScheduler {
             `\nRules: Do NOT modify source files. Only inspect real files in workspace and output the exact Spec JSON.`,
             `Auto-pick the best-fitting design/UI/tech option for this project and keep openQuestions EMPTY unless blocked by missing secrets/credentials or direct contradiction. Keep acceptance check commands short and Windows PowerShell 5.1-safe (use ';' instead of '&&' or '||').`,
             `For workspace paths containing brackets like '[id]' or '[slug]', ALWAYS use PowerShell '-LiteralPath' (e.g. 'Test-Path -LiteralPath ...', 'Get-Content -LiteralPath ...') or Node fs so PowerShell does not parse '[...]' as a wildcard.`,
-            `Every 'command' AC MUST prefer real behavioral/compiler/test checks ('tsc --noEmit', 'npm test', 'node --test', importing helpers via 'node -e' to assert return values). NEVER write brittle mega-regexes (>4 -match/-notmatch clauses on Get-Content), NEVER hardcode long localized UI copy or arbitrary CSS classes ('36px', '640px'), NEVER forbid reusing shared constants/helpers across modules (anti-DRY), and print which specific invariant failed if multiple checks are needed.`,
+            `Every 'command' AC MUST prefer real behavioral/compiler/test checks ('tsc --noEmit', 'npm test', 'node --test', importing helpers via 'node -e' to assert return values). On PowerShell, prefer single-quoted node -e '...' (avoid double-escaped new RegExp backslashes inside node -e "..."). NEVER write brittle mega-regexes (>4 -match/-notmatch clauses on Get-Content), NEVER hardcode long localized UI copy or arbitrary CSS classes ('36px', '640px'), NEVER forbid reusing shared constants/helpers across modules (anti-DRY), and print which specific invariant failed if multiple checks are needed.`,
             `NEVER use raw 'git status' checks as acceptance criteria (the user may already have unrelated dirty files in the working tree); verify only files created or modified by this run.`,
             `SELF-ASSESS COMPLEXITY in 'complexity' based on the real files you inspected (NOT prompt length):`,
             `- tier 'small' (score 1-3): focused bug fix or small UI tweak touching 1-3 files with clear low risk -> set skipSpecReview=true, skipFinalAcceptor=true, suggestedMaxReviewRounds=1, and include 1-2 ready-to-run tasks in 'suggestedTasks' (with valid non-empty ownedPaths, forbiddenPaths, requirementIds, dependsOn, brief) so the separate Planner CLI can be skipped.`,
@@ -2921,7 +2877,7 @@ export class DagScheduler {
         directiveSummary: state.originalRequest.slice(0, 180),
         status: "running",
       });
-      if (state.flowTier !== "small") {
+      if (state.flowTier !== "small" && !skipSkepticForFinalPatch) {
         this.upsertAgent(state, {
           id: `spec-skeptic-r${round}`,
           role: "spec_reviewer",
@@ -3088,7 +3044,14 @@ export class DagScheduler {
       }
 
       const mustRunSkepticForPriorRound = round > 1 && Boolean(specReviewerConvId);
-      const shouldSkipSkeptic = effective.skipSpecReview && !mustRunSkepticForPriorRound;
+      const shouldSkipSkeptic =
+        skipSkepticForFinalPatch || (effective.skipSpecReview && !mustRunSkepticForPriorRound);
+      if (skipSkepticForFinalPatch) {
+        this.appendLedger(
+          state.runId,
+          `Final Turbo delta-patch round ${round}: locked validated spec without re-running spec-skeptic.`
+        );
+      }
       if (shouldSkipSkeptic) {
         if (state.agents) {
           state.agents = state.agents.filter((a) => !(a.id === `spec-skeptic-r${round}` && a.status === "pending"));
@@ -3214,6 +3177,16 @@ export class DagScheduler {
             }
             if (!this.isTurboMode()) {
               break;
+            }
+            if (allowFinalTurboPatch) {
+              allowFinalTurboPatch = false;
+              maxRounds = round + 1;
+              skipSkepticForFinalPatch = true;
+              this.appendLedger(
+                state.runId,
+                `Turbo mode: running one final delta-patch round (spec-r${maxRounds}) to fix ${blocking.length} spec-skeptic finding(s) before locking.`
+              );
+              continue;
             }
             this.appendLedger(
               state.runId,
@@ -4050,7 +4023,10 @@ export class DagScheduler {
     }
   }
 
-  private async runAcceptanceChecks(state: RunState): Promise<void> {
+  private async runAcceptanceChecks(
+    state: RunState,
+    recentlyChangedFiles?: string[]
+  ): Promise<void> {
     if (!state.spec) return;
     const hasMachineChecks = state.spec.requirements.some((r) =>
       (r.acceptance || []).some((ac) => ac.how === "static" || ac.how === "command")
@@ -4228,6 +4204,59 @@ export class DagScheduler {
         const evPath = path.join(this.getRunDir(state.runId), "evidence", `${sanitizeArtifactId(ac.id)}.log`);
         fs.mkdirSync(path.dirname(evPath), { recursive: true });
         fs.writeFileSync(evPath, `CMD: ${ac.check}\nEXIT: ${ev.exitCode}\n\n${outputSummary}\n`, "utf8");
+      }
+    }
+    const savedFpMap = state.verifiedFalsePositiveAcs;
+    if (savedFpMap && Object.keys(savedFpMap).length > 0) {
+      const normRel = (p: string) => {
+        const clean = p.replace(/\\/g, "/").replace(/^\.\//, "");
+        return process.platform === "win32" ? clean.toLowerCase() : clean;
+      };
+      const changedSet = Array.isArray(recentlyChangedFiles)
+        ? new Set(recentlyChangedFiles.map(normRel))
+        : null;
+      const wsRoot = path.resolve(this.options.workspaceRoot);
+      const hashFile = (absPath: string): string | undefined => {
+        try {
+          if (!fs.statSync(absPath).isFile()) return undefined;
+          return crypto.createHash("sha256").update(fs.readFileSync(absPath)).digest("hex");
+        } catch {
+          return undefined;
+        }
+      };
+      for (const ev of evidence) {
+        if (ev.passed) {
+          delete savedFpMap[ev.acId];
+          continue;
+        }
+        const savedFp = savedFpMap[ev.acId];
+        if (!savedFp) continue;
+        const targetRel = normRel(savedFp.targetFile);
+        if (changedSet && changedSet.has(targetRel)) {
+          delete savedFpMap[ev.acId];
+          continue;
+        }
+        const absTarget = path.resolve(wsRoot, savedFp.targetFile.replace(/\\/g, "/").replace(/^\.\//, ""));
+        const relCheck = path.relative(wsRoot, absTarget);
+        const insideWs = !relCheck.startsWith("..") && !path.isAbsolute(relCheck);
+        if (!insideWs || !fs.existsSync(absTarget)) {
+          delete savedFpMap[ev.acId];
+          continue;
+        }
+        if (savedFp.targetHash) {
+          const currentHash = hashFile(absTarget);
+          if (!currentHash || currentHash !== savedFp.targetHash) {
+            delete savedFpMap[ev.acId];
+            continue;
+          }
+        }
+        ev.passed = true;
+        ev.exitCode = 0;
+        ev.outputSummary = `[VERIFIED_EQUIVALENT_BY_REVIEW] ${savedFp.reason} (${savedFp.verificationEvidence.slice(0, 220)})`;
+        this.appendLedger(
+          state.runId,
+          `Preserved prior verified false-positive AC '${ev.acId}' (unchanged target '${targetRel}').`
+        );
       }
     }
     state.evidence = evidence;
@@ -4415,7 +4444,10 @@ export class DagScheduler {
       const rawFalsePositives = Array.isArray(structured?.falsePositiveAcs)
         ? structured.falsePositiveAcs
         : [];
-      const verifiedFpByAcId = new Map<string, { reason: string; verificationEvidence: string }>();
+      const verifiedFpByAcId = new Map<
+        string,
+        { targetFile: string; reason: string; verificationEvidence: string }
+      >();
       for (const fp of rawFalsePositives) {
         const acId = String(fp?.acId || "").trim();
         const targetFile = String(fp?.targetFile || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
@@ -4426,17 +4458,33 @@ export class DagScheduler {
         const relCheck = path.relative(path.resolve(this.options.workspaceRoot), absTarget);
         const insideWs = !relCheck.startsWith("..") && !path.isAbsolute(relCheck);
         if (insideWs && fs.existsSync(absTarget)) {
-          verifiedFpByAcId.set(acId, { reason, verificationEvidence });
+          verifiedFpByAcId.set(acId, { targetFile, reason, verificationEvidence });
         }
       }
       if (blocking.length === 0 && verifiedFpByAcId.size > 0) {
         let updatedAny = false;
+        state.verifiedFalsePositiveAcs = state.verifiedFalsePositiveAcs || {};
         for (const ev of state.evidence) {
           if (!ev.passed && verifiedFpByAcId.has(ev.acId)) {
             const fp = verifiedFpByAcId.get(ev.acId)!;
             ev.passed = true;
             ev.exitCode = 0;
             ev.outputSummary = `[VERIFIED_EQUIVALENT_BY_REVIEW] ${fp.reason} (${fp.verificationEvidence.slice(0, 220)})`;
+            let targetHash: string | undefined;
+            try {
+              const absFpTarget = path.resolve(this.options.workspaceRoot, fp.targetFile);
+              if (fs.statSync(absFpTarget).isFile()) {
+                targetHash = crypto.createHash("sha256").update(fs.readFileSync(absFpTarget)).digest("hex");
+              }
+            } catch {
+              targetHash = undefined;
+            }
+            state.verifiedFalsePositiveAcs[ev.acId] = {
+              targetFile: fp.targetFile,
+              targetHash,
+              reason: fp.reason,
+              verificationEvidence: fp.verificationEvidence,
+            };
             updatedAny = true;
           }
         }
@@ -4487,28 +4535,61 @@ export class DagScheduler {
       }
 
       if (round >= state.maxReviewRounds) {
-        for (const bf of blocking) {
-          this.recordAgentError(state, revId, `[${bf.severity}] ${bf.file || ""}: ${bf.message}`);
+        const failedAcLines = state.evidence
+          .filter((e) => !e.passed)
+          .map(
+            (e) =>
+              `- [${e.acId}] (exit=${e.exitCode ?? 1}): ${(e.outputSummary || "").trim().slice(-200)}`
+          );
+        const revNode = state.agents?.find((a) => a.id === revId);
+        if (blocking.length === 0 && failedAcLines.length > 0) {
+          for (const line of failedAcLines) {
+            this.recordAgentError(state, revId, line.replace(/^- /, ""));
+          }
+          const summary = this.escCopy(
+            `${failedAcLines.length} check(s) failing`,
+            `Chưa đạt ${failedAcLines.length} kiểm tra`,
+            `未達チェック ${failedAcLines.length} 件`
+          );
+          if (revNode) {
+            revNode.currentActivity = summary;
+            revNode.resultSummary = summary;
+          }
+          this.finishAgent(state, revId, "needs_coordinator", rev.usage.totalTokens);
+          if (revNode) {
+            revNode.currentActivity = summary;
+            revNode.resultSummary = summary;
+          }
+        } else {
+          for (const bf of blocking) {
+            this.recordAgentError(state, revId, `[${bf.severity}] ${bf.file || ""}: ${bf.message}`);
+          }
+          this.finishAgent(
+            state,
+            revId,
+            "needs_coordinator",
+            rev.usage.totalTokens,
+            this.escCopy(`${blocking.length} issue(s)`, `${blocking.length} điểm cần sửa`, `要修正 ${blocking.length} 件`)
+          );
         }
-        this.finishAgent(
-          state,
-          revId,
-          "needs_coordinator",
-          rev.usage.totalTokens,
-          this.escCopy(`${blocking.length} issue(s)`, `${blocking.length} điểm cần sửa`, `要修正 ${blocking.length} 件`)
-        );
         const revLimitTitle = this.escCopy(
           `Code review reached limit (${state.maxReviewRounds} rounds)`,
           `Code review đạt giới hạn (${state.maxReviewRounds} vòng)`,
           `コードレビューが上限 (${state.maxReviewRounds} 回) に達しました`
         );
+        const escalationMessage =
+          blocking.length > 0
+            ? blocking.map((b) => `- [${b.severity}] ${b.file || ""}: ${b.message}`).join("\n")
+            : failedAcLines.length > 0
+            ? failedAcLines.join("\n")
+            : this.escCopy("Tests/build failed.", "Test/build thất bại.", "テスト/ビルドが失敗しています。");
         state.escalations.push({
           id: `esc-rev-${Date.now()}`,
           runId: state.runId,
           taskId: revId,
           kind: "max_rounds",
           title: revLimitTitle,
-          message: blocking.map((b) => `- [${b.severity}] ${b.file || ""}: ${b.message}`).join("\n") || this.escCopy("Tests/build failed.", "Test/build thất bại.", "テスト/ビルドが失敗しています。"),
+          message: escalationMessage,
           options: [
             this.escCopy("Resume", "Tiếp tục", "再開"),
             this.escCopy("Abort", "Hủy", "中止"),
@@ -4539,13 +4620,19 @@ export class DagScheduler {
           "Kiểm tra phát hiện lỗi nhưng chưa có file nào được sửa",
           "変更ファイルがない状態でレビュー指摘が見つかりました"
         );
+        const failedAcLinesScope = state.evidence
+          .filter((e) => !e.passed)
+          .map((e) => `- [${e.acId}] (exit=${e.exitCode ?? 1}): ${(e.outputSummary || "").trim().slice(-200)}`);
         state.escalations.push({
           id: `esc-rev-scope-${Date.now()}`,
           runId: state.runId,
           taskId: revId,
           kind: "requirement_conflict",
           title: revScopeTitle,
-          message: blocking.map((b) => `- [${b.severity}] ${b.file || ""}: ${b.message}`).join("\n") || "Checks failed.",
+          message:
+            blocking.map((b) => `- [${b.severity}] ${b.file || ""}: ${b.message}`).join("\n") ||
+            failedAcLinesScope.join("\n") ||
+            "Checks failed.",
           options: [
             this.escCopy("Resume", "Tiếp tục", "再開"),
             this.escCopy("Abort", "Hủy", "中止"),
@@ -4558,12 +4645,17 @@ export class DagScheduler {
         return false;
       }
 
+      const failedAcCount = state.evidence.filter((e) => !e.passed).length;
+      const revFixSummary =
+        blocking.length > 0
+          ? this.escCopy(`${blocking.length} issue(s) to fix`, `${blocking.length} điểm cần sửa`, `要修正 ${blocking.length} 件`)
+          : this.escCopy(`Fixing ${failedAcCount} failing check(s)`, `Đang sửa ${failedAcCount} kiểm tra lỗi`, `失敗チェック ${failedAcCount} 件を修正中`);
       this.finishAgent(
         state,
         revId,
         "completed",
         rev.usage.totalTokens,
-        this.escCopy(`${blocking.length} issue(s) to fix`, `${blocking.length} điểm cần sửa`, `要修正 ${blocking.length} 件`)
+        revFixSummary
       );
       const baseFixId = `fix-r${round}`;
       let fixTaskId = baseFixId;
@@ -4606,7 +4698,7 @@ export class DagScheduler {
         state.touchedFiles = Array.from(new Set([...state.touchedFiles, ...fixTask.changedFiles]));
         this.saveState(state);
       }
-      await this.runAcceptanceChecks(state);
+      await this.runAcceptanceChecks(state, fixTask.changedFiles);
       if (this.isStopped(state.runId)) return false;
       const stillMustFailed = state.evidence.some(
         (e) =>
@@ -4743,6 +4835,7 @@ export class DagScheduler {
       useFileRefs
         ? `Machine evidence file (read with read_file): ${evidenceSummaryPath}`
         : `Machine evidence: ${evidenceText}`,
+      `Individual AC logs are stored under .agy-run/${state.runId}/evidence/<acId>.log (extension is .log, not .txt).`,
       `Touched files: ${state.touchedFiles.join(", ")}`,
     ].join("\n");
 

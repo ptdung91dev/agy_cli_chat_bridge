@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2068,6 +2069,143 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
       });
       const emptyOk = await sched.executeSingleTask(stRollbackEmpty, tEmpty, ["**"], "worker-m", true);
       assert.equal(emptyOk, false);
+
+      // 5) verifiedFalsePositiveAcs survives runAcceptanceChecks when targetFile wasn't touched,
+      //    and is re-evaluated (fails again) when targetFile IS in recentlyChangedFiles.
+      const stFpCache = makeBaseRunState(ws, "run-fp-cache");
+      fs.mkdirSync(sched.getRunDir(stFpCache.runId), { recursive: true });
+      stFpCache.stage = "G6_INTEGRATE";
+      stFpCache.spec = {
+        runId: stFpCache.runId,
+        version: 1,
+        originalRequest: "fp cache",
+        interpretation: "fp cache",
+        goals: ["g"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [
+          {
+            id: "R1",
+            text: "r1",
+            priority: "must",
+            changeLocations: [{ path: "ui_vi.tsx", kind: "modify" }],
+            acceptance: [
+              { id: "R5-AC1", how: "command", check: "Test-Path -LiteralPath 'still_missing.tsx'", expect: "exists" },
+            ],
+          },
+        ],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+      };
+      stFpCache.verifiedFalsePositiveAcs = {
+        "R5-AC1": {
+          targetFile: "ui_vi.tsx",
+          reason: "Regex escaping bug in AC",
+          verificationEvidence: "ui_vi.tsx exports NAV correctly.",
+        },
+      };
+      await sched.runAcceptanceChecks(stFpCache, ["unrelated.ts"]);
+      assert.equal(stFpCache.evidence[0].passed, true);
+      assert.match(stFpCache.evidence[0].outputSummary, /VERIFIED_EQUIVALENT_BY_REVIEW/);
+
+      await sched.runAcceptanceChecks(stFpCache, ["ui_vi.tsx"]);
+      assert.equal(stFpCache.evidence[0].passed, false);
+
+      // Once targetFile was modified and invalidated, subsequent unrelated fixes must NOT resurrect stale cache
+      await sched.runAcceptanceChecks(stFpCache, ["unrelated.ts"]);
+      assert.equal(stFpCache.evidence[0].passed, false);
+
+      // Content-hash invalidation: even without recentlyChangedFiles, modifying targetFile on disk invalidates cache
+      const origContent = fs.readFileSync(path.join(ws, "ui_vi.tsx"), "utf8");
+      const origHash = crypto.createHash("sha256").update(origContent).digest("hex");
+      stFpCache.verifiedFalsePositiveAcs = {
+        "R5-AC1": {
+          targetFile: "ui_vi.tsx",
+          targetHash: origHash,
+          reason: "Regex escaping bug in AC",
+          verificationEvidence: "ui_vi.tsx exports NAV correctly.",
+        },
+      };
+      await sched.runAcceptanceChecks(stFpCache);
+      assert.equal(stFpCache.evidence[0].passed, true);
+      fs.writeFileSync(path.join(ws, "ui_vi.tsx"), `${origContent}\n// edited`, "utf8");
+      await sched.runAcceptanceChecks(stFpCache);
+      assert.equal(stFpCache.evidence[0].passed, false);
+
+      // 6) In Turbo mode, blocking findings from spec-skeptic-r2 trigger one final delta-patch spec-r3 (skipping spec-skeptic-r3)
+      const turboCalls = [];
+      const schedSpecTurbo = new DagScheduler({
+        workspaceRoot: ws,
+        callbacks: {
+          isTurboMode: () => true,
+        },
+      });
+      const makeValidSpec = (version) => ({
+        runId: "run-spec-r3",
+        version,
+        originalRequest: "spec r3 test",
+        interpretation: "spec r3 test",
+        goals: ["g"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [
+          {
+            id: "R1",
+            text: "r1",
+            priority: "must",
+            changeLocations: [{ path: "ui_vi.tsx", kind: "modify" }],
+            acceptance: [
+              { id: "R1-A1", how: "command", check: "Test-Path -LiteralPath 'ui_vi.tsx'", expect: "exists" },
+            ],
+          },
+        ],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+        complexity: { tier: "medium", score: 5, reason: "multi-file", skipSpecReview: false, skipPlanner: false, skipFinalAcceptor: false },
+      });
+      schedSpecTurbo.runner.run = async (opts) => {
+        turboCalls.push(opts.taskId);
+        if (String(opts.taskId).startsWith("spec-r")) {
+          const roundNum = Number(String(opts.taskId).replace("spec-r", ""));
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            conversationId: `conv-spec-${roundNum}`,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: makeValidSpec(roundNum),
+          };
+        }
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          conversationId: "conv-skeptic",
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          structuredOutput: {
+            findings: [
+              {
+                id: "F1",
+                lens: "spec",
+                severity: "major",
+                file: "ui_vi.tsx",
+                evidence: "ui_vi.tsx:1 missing test",
+                message: "Fix AC",
+                fix: "Update AC",
+              },
+            ],
+          },
+        };
+      };
+      const stSpecR3 = makeBaseRunState(ws, "run-spec-r3");
+      stSpecR3.stage = "G1_SPEC";
+      fs.mkdirSync(schedSpecTurbo.getRunDir(stSpecR3.runId), { recursive: true });
+      const specOk = await schedSpecTurbo.runSpecStage(stSpecR3, "worker-m", "rev-m");
+      assert.equal(specOk, true);
+      assert.deepEqual(turboCalls, ["spec-r1", "spec-skeptic-r1", "spec-r2", "spec-skeptic-r2", "spec-r3"]);
+      assert.equal(stSpecR3.spec.version, 3);
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }
