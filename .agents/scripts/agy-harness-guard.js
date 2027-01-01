@@ -395,63 +395,170 @@ function classifyCommandOps(cmd) {
   };
 }
 
-/**
- * Split literal top-level command segments (`;`, `&&`) outside quotes and extract
- * explicit literal file paths for Harness delete commands (`Remove-Item`, `ri`, `rm`, `del`, `erase`, `git rm`).
- * Rejects variables (`$var`, `%var%`), wildcards (`*`, `?`), recursive flags (`-Recurse`, `-r`, `/s`),
- * subexpressions, pipes, and redirections so delete scope is 100% auditable against `lease.ownedPaths`.
- */
-function validateHarnessLiteralDeleteCommand(cmd, workspaceRoot, baseCwd, lease, effectiveOutside) {
-  const unquoted = stripQuotedStrings(cmd);
-  if (/[\r\n`|><]|\$\(/.test(unquoted)) {
-    return {
-      ok: false,
-      reason:
-        "HARNESS_GUARD: Delete inside Harness tasks must use simple literal paths without pipelines, redirection, or subexpressions (e.g. Remove-Item -LiteralPath 'path/a','path/b').",
-    };
-  }
+const DIR_CHANGE_CMD_REGEX =
+  /(?:^|[\s;|&(`{])(?:cd|sl|set-location|push-location|pushd|pop-location|popd|chdir)\b/i;
 
-  // Split by `;` or `&&` outside quotes
+const UNQUOTED_FILE_REDIRECT_REGEX =
+  /(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>])|\/dev\/null(?=$|[\s;|&)>])|nul(?=$|[\s;|&)>]))[^\s&|>]+/i;
+
+const DIR_CHANGE_CMD_REGEX =
+  /(?:^|[\s;|&(`{])(?:cd|sl|set-location|push-location|pushd|pop-location|popd|chdir)\b/i;
+
+const UNQUOTED_FILE_REDIRECT_REGEX =
+  /(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>])|\/dev\/null(?=$|[\s;|&)>])|nul(?=$|[\s;|&)>]))[^\s&|>]+/i;
+
+/**
+ * Split top-level command segments on `;` and `&&` while respecting PowerShell single quotes
+ * (`'...'`, including escaped `''`), double quotes (`"..."`, including backtick and backslash escapes),
+ * here-strings (`@'\n...\n'@`, `@"\n...\n"@`), `{}` brace depth, and `()` paren depth.
+ */
+function splitTopLevelCommandSegments(cmd) {
   const segments = [];
   let cur = "";
   let inS = false;
   let inD = false;
-  for (let i = 0; i < cmd.length; i++) {
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let i = 0;
+
+  while (i < cmd.length) {
+    // PowerShell here-strings at line boundary when outside quotes
+    if (!inS && !inD && cmd[i] === "@" && (cmd[i + 1] === "'" || cmd[i + 1] === '"')) {
+      const q = cmd[i + 1];
+      const nlAfter = cmd.slice(i + 2).match(/^\r?\n/);
+      if (nlAfter) {
+        const startBody = i + 2 + nlAfter[0].length;
+        const endRe = new RegExp(`\\r?\\n${q}@`);
+        const endMatch = endRe.exec(cmd.slice(startBody));
+        if (endMatch) {
+          const endPos = startBody + endMatch.index + endMatch[0].length;
+          cur += cmd.slice(i, endPos);
+          i = endPos;
+          continue;
+        }
+      }
+    }
+
     const ch = cmd[i];
     if (ch === "'" && !inD) {
+      if (inS && cmd[i + 1] === "'") {
+        cur += "''";
+        i += 2;
+        continue;
+      }
       inS = !inS;
       cur += ch;
+      i++;
       continue;
     }
     if (ch === '"' && !inS) {
+      if (inD) {
+        let bs = 0;
+        for (let j = i - 1; j >= 0 && cmd[j] === "\\"; j--) bs++;
+        if (bs % 2 === 1 || cmd[i - 1] === "`") {
+          cur += ch;
+          i++;
+          continue;
+        }
+      }
       inD = !inD;
       cur += ch;
+      i++;
       continue;
     }
+
     if (!inS && !inD) {
-      if (ch === ";") {
-        segments.push(cur.trim());
-        cur = "";
+      if (ch === "`" && i + 1 < cmd.length) {
+        cur += ch + cmd[i + 1];
+        i += 2;
         continue;
       }
-      if (ch === "&" && cmd[i + 1] === "&") {
-        segments.push(cur.trim());
-        cur = "";
-        i++;
-        continue;
+      if (ch === "{") {
+        braceDepth++;
+      } else if (ch === "}" && braceDepth > 0) {
+        braceDepth--;
+      } else if (ch === "(") {
+        parenDepth++;
+      } else if (ch === ")" && parenDepth > 0) {
+        parenDepth--;
+      } else if (braceDepth === 0 && parenDepth === 0) {
+        if (ch === ";") {
+          if (cur.trim()) segments.push(cur.trim());
+          cur = "";
+          i++;
+          continue;
+        }
+        if (ch === "&" && cmd[i + 1] === "&") {
+          if (cur.trim()) segments.push(cur.trim());
+          cur = "";
+          i += 2;
+          continue;
+        }
       }
     }
+
     cur += ch;
+    i++;
   }
   if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+/**
+ * Split literal top-level command segments (`;`, `&&`) outside quotes/braces/parens and extract
+ * explicit literal file paths for Harness delete commands (`Remove-Item`, `ri`, `rm`, `del`, `erase`, `git rm`).
+ * Allows accompanying non-mutating read/test segments (e.g. `node --test`, `Write-Host`, `foreach`)
+ * while strictly blocking directory changes (`cd`/`Set-Location`/`Push-Location`) and enforcing
+ * literal paths without variables, wildcards, recursive flags, pipes, redirections, or subexpressions
+ * on every delete segment so delete scope is 100% auditable against `lease.ownedPaths`.
+ */
+function validateHarnessLiteralDeleteCommand(cmd, workspaceRoot, baseCwd, lease, effectiveOutside) {
+  const segments = splitTopLevelCommandSegments(cmd);
+  if (segments.length === 0) {
+    return {
+      ok: false,
+      reason: "HARNESS_GUARD: Delete command in Harness task has no verifiable target paths.",
+    };
+  }
 
   const targets = [];
   for (const seg of segments) {
     if (!seg) continue;
-    // Allow harmless echo / Test-Path status checks alongside literal deletes
-    if (/^(?:write-host|write-output|echo|test-path|git\s+status)\b/i.test(seg) && !SHELL_DELETE_REGEX.test(stripQuotedStrings(seg))) {
+    const segOps = classifyCommandOps(seg);
+    const segUnquoted = segOps.unquoted.trim();
+
+    if (DIR_CHANGE_CMD_REGEX.test(segUnquoted)) {
+      return {
+        ok: false,
+        reason:
+          "HARNESS_GUARD: Directory-changing commands (cd/Set-Location/Push-Location) cannot be chained with delete commands in Harness tasks. Run Remove-Item -LiteralPath '<path>' as a standalone command.",
+      };
+    }
+
+    if (!segOps.hasDeleteOp) {
+      if (
+        segOps.hasAnyMutatingOp ||
+        ENCODED_SHELL_REGEX.test(seg) ||
+        DYNAMIC_EVAL_SHELL_REGEX.test(seg) ||
+        UNQUOTED_FILE_REDIRECT_REGEX.test(segUnquoted)
+      ) {
+        return {
+          ok: false,
+          reason:
+            "HARNESS_GUARD: Chained segment alongside delete performs unsupported mutations or redirection. Run Remove-Item -LiteralPath '<path>' as a standalone command.",
+        };
+      }
       continue;
     }
+
+    if (/[\r\n`|><]|\$\(/.test(segUnquoted)) {
+      return {
+        ok: false,
+        reason:
+          "HARNESS_GUARD: Delete inside Harness tasks must use simple literal paths without pipelines, redirection, or subexpressions. Run Remove-Item -LiteralPath 'path/a' as a standalone command.",
+      };
+    }
+
     // Parse tokens respecting quotes and comma-separated PowerShell path lists
     const rawTokens = [];
     const tokRe = /"([^"]*)"|'([^']*)'|([^\s,]+)/g;

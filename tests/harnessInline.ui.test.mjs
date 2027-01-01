@@ -414,6 +414,90 @@ describe("Harness inline chat integration & live events (ui)", () => {
 
     const qaCrashNode = { ...qaTesterNode, status: "failed" };
     assert.equal(getNodeErrorInfo(fakeRun, qaCrashNode).issueKind, "error");
+
+    // edit_file 'no edits were applied' is suppressed when followed by another tool,
+    // preserved when it is the last tool on a failed node, and deduplicated across
+    // truncated activityLog path vs full node.tools path
+    const midEditFailNode = {
+      id: "T7",
+      role: "worker",
+      title: "Refactor",
+      waveIndex: 2,
+      status: "completed",
+      dependsOn: [],
+      ownedPaths: ["src/orchestrator/scheduler/verifyAndReviewStages.ts"],
+      tokens: 100,
+      tools: [
+        {
+          key: "e1",
+          name: "edit_file",
+          target: "src/orchestrator/scheduler/verifyAndReviewStages.ts",
+          status: "error",
+          errorMessage: "no edits were applied; fix these and send all the edits again: edit 4's Target is inside edit 2's Target",
+        },
+        {
+          key: "e2",
+          name: "edit_file",
+          target: "src/orchestrator/scheduler/verifyAndReviewStages.ts",
+          status: "done",
+        },
+      ],
+    };
+    const midEditInfo = getNodeErrorInfo(
+      {
+        ...fakeRun,
+        activityLog: [
+          {
+            ts: "2027-01-01T15:30:00Z",
+            taskId: "T7",
+            kind: "error",
+            status: "error",
+            summary: "edit_file: src/orchestrator/scheduler/ve (no edits were applied; fix these and send all the edits again: - edit 4's Target is inside edit 2's Target)",
+          },
+        ],
+      },
+      midEditFailNode
+    );
+    assert.equal(midEditInfo.errorCount, 0);
+    assert.deepEqual(midEditInfo.errorDetails, []);
+
+    const lastEditFailNode = {
+      id: "T7",
+      role: "worker",
+      title: "Refactor",
+      waveIndex: 2,
+      status: "failed",
+      dependsOn: [],
+      ownedPaths: ["src/orchestrator/scheduler/verifyAndReviewStages.ts"],
+      tokens: 100,
+      tools: [
+        {
+          key: "e1",
+          name: "edit_file",
+          target: "src/orchestrator/scheduler/verifyAndReviewStages.ts",
+          status: "error",
+          errorMessage: "no edits were applied; fix these and send all the edits again: - edit 4's Target is inside edit 2's Target (line 257); make edit 4's change in edit 2's Replacement and remove edit",
+        },
+      ],
+    };
+    const lastEditInfo = getNodeErrorInfo(
+      {
+        ...fakeRun,
+        activityLog: [
+          {
+            ts: "2027-01-01T15:30:00Z",
+            taskId: "T7",
+            kind: "error",
+            status: "error",
+            summary: "edit_file: src/orchestrator/scheduler/ve (no edits were applied; fix these and send all the edits again: - edit 4's Target is inside edit 2's Target (line 257); make edit 4's chang",
+          },
+        ],
+      },
+      lastEditFailNode
+    );
+    assert.equal(lastEditInfo.errorCount, 1);
+    assert.equal(lastEditInfo.errorDetails.length, 1);
+    assert.ok(lastEditInfo.errorDetails[0].includes("verifyAndReviewStages.ts"));
   });
 
   it("renders Team AI Report tab, completion banner, and legacy fallback report cleanly", async () => {

@@ -329,7 +329,7 @@ export async function executeSingleTask(
     const activePolicy = ctx.options.callbacks?.getPermissionPolicy?.();
     const deleteInstruction =
       activePolicy?.allowFileDelete === true
-        ? "To delete files inside ownedPaths, run Remove-Item -LiteralPath 'rel/path1','rel/path2' (or rm) with explicit literal paths (never variables like $var or wildcards)."
+        ? "To delete files inside ownedPaths, run Remove-Item -LiteralPath 'rel/path1','rel/path2' as a standalone run_command with explicit literal paths (never chain with test commands, pipes, variables like $var, or wildcards)."
         : "File DELETE/MOVE permission is currently disabled in Settings: do NOT delete/move/rename files via shell; if deletion is required, report NEEDS_COORDINATOR.";
     const prompt = [
       ctx.languageRuleBlock(),
@@ -487,10 +487,22 @@ export async function executeSingleTask(
     if (res.report?.status === "NEEDS_COORDINATOR") {
       const autoReason = res.report.escalation?.reason || res.report.summary || "Auto-approved";
       const autoTarget = String(res.report.escalation?.targetPathOrCmd || "");
-      const isControlPlaneGuard = /HARNESS_GUARD|\.agy-run[\\/]|(?:^|[\s"'`])\.git[\\/]/i.test(
-        `${autoReason} ${autoTarget}`
-      );
+      const escText = `${autoReason} ${autoTarget}`;
+      const isDeleteChainingSyntaxOnly =
+        /HARNESS_GUARD/i.test(escText) &&
+        /only permits explicit literal|without pipelines|standalone command|ghép chuỗi.*Remove-Item/i.test(
+          escText
+        ) &&
+        !/\.agy-run[\\/]|(?:^|[\s"'`])\.git[\\/]|control-plane|secret|outside.*(?:workspace|scope|ownedPaths)|reserved for another task|DELETE.*disabled/i.test(
+          escText
+        );
+      const isControlPlaneGuard =
+        !isDeleteChainingSyntaxOnly &&
+        /HARNESS_GUARD|\.agy-run[\\/]|(?:^|[\s"'`])\.git[\\/]/i.test(escText);
       if (ctx.isTurboMode() && tState.attempts < 3 && !isControlPlaneGuard) {
+        const autoResolution = isDeleteChainingSyntaxOnly
+          ? "Auto-approved (Turbo mode): run Remove-Item -LiteralPath '<path>' as a standalone command without chaining test commands or variables"
+          : "Auto-approved (Turbo mode)";
         state.escalations.push({
           id: `esc-${task.id}-${Date.now()}`,
           runId: state.runId,
@@ -506,7 +518,7 @@ export async function executeSingleTask(
           options: [],
           createdAt: new Date().toISOString(),
           resolved: true,
-          resolution: "Auto-approved (Turbo mode)",
+          resolution: autoResolution,
         });
         ctx.appendLedger(state.runId, `Turbo mode auto-approved escalation on '${task.id}': ${autoReason}`);
         const retryNode = state.agents?.find((a) => a.id === task.id);

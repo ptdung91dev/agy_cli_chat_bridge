@@ -964,4 +964,19 @@ describe("DagScheduler stages: spec, triage, plan, wave, review & acceptance", (
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  it("includes Parser::ParseInput guidance in spec prompt and narrows delete-chaining guard in waveExecution", () => {
+    const specSrc = fs.readFileSync(
+      path.resolve("src/orchestrator/scheduler/specAndPlanStages.ts"),
+      "utf8"
+    );
+    const waveSrc = fs.readFileSync(
+      path.resolve("src/orchestrator/scheduler/waveExecution.ts"),
+      "utf8"
+    );
+    assert.match(specSrc, /Parser\]::ParseInput/);
+    assert.match(waveSrc, /isDeleteChainingSyntaxOnly/);
+    assert.match(waveSrc, /as a standalone run_command/);
+    assert.match(waveSrc, /as a standalone command without chaining test commands or variables/);
+  });
 });

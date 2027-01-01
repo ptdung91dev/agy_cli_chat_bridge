@@ -368,7 +368,7 @@ export function getNodeErrorInfo(run: RunState, node: HarnessAgentNode): NodeErr
     const isTransientSelfRecovered =
       idx < toolsList.length - 1 &&
       (tl.name === "read_file" ||
-        /file does not exist|invalid line range|invalid arguments:/i.test(
+        /file does not exist|invalid line range|invalid arguments:|no edits were applied/i.test(
           tl.errorMessage || ""
         ));
     if (isCompletedRead || isTransientSelfRecovered) {
@@ -389,12 +389,27 @@ export function getNodeErrorInfo(run: RunState, node: HarnessAgentNode): NodeErr
       }
       const actClean = String(act.summary || "").trim();
       const actPrefix = actClean.replace(/\s*\([^()]*\)$/, "");
+      const truncMatch = actClean.match(/^([a-z_]+):\s*(.+?)\s*\((.{8,})$/i);
+      const isTruncatedDupOfTool = Boolean(
+        truncMatch &&
+          remainingToolErrors.some((tl) => {
+            if (tl.name.toLowerCase() !== truncMatch[1].toLowerCase()) return false;
+            const pathPart = truncMatch[2].trim();
+            const errPart = truncMatch[3].replace(/\)$/, "").trim().slice(0, 32).toLowerCase();
+            const fullTarget = String(tl.target || "").trim();
+            const fullErr = String(tl.errorMessage || "").trim().toLowerCase();
+            return fullTarget.startsWith(pathPart) && fullErr.startsWith(errPart);
+          })
+      );
       if (
+        isTruncatedDupOfTool ||
         transientToolTextKeys.has(actClean) ||
         transientToolTextKeys.has(actPrefix) ||
         (toolsList.length > 0 &&
           (actClean.startsWith("read_file: ") ||
-            /\((?:file does not exist|invalid line range|invalid arguments:)/i.test(actClean)) &&
+            /\((?:file does not exist|invalid line range|invalid arguments:|no edits were applied)/i.test(
+              actClean
+            )) &&
           !remainingToolErrors.some((tl) =>
             actClean.startsWith(`${tl.name}${tl.target ? `: ${tl.target}` : ""}`.slice(0, 140))
           ))

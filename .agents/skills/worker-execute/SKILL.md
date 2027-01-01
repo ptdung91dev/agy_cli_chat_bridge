@@ -9,7 +9,7 @@ description: 'Quy tắc thực thi cho CLI worker chạy song song trên cùng 1
 - **Khi chạy wave song song** (nhiều worker cùng lúc):
   - Chỉ tạo/sửa file nằm trong `ownedPaths` được giao. **Tuyệt đối không sửa** `forbiddenPaths` hoặc `sharedFiles` không thuộc quyền.
   - Không chạy lệnh ghi/sửa file bằng shell (`Set-Content`, `Out-File`, redirection `>`, `rm -rf`). Dùng `write_file`/`edit_file`.
-  - Nếu task cần xóa file và quyền **DELETE** đang bật, chỉ được chạy `Remove-Item -LiteralPath 'rel/path1','rel/path2'` (hoặc `rm` / `git rm`) với **đường dẫn literal tường minh nằm trong `ownedPaths`** (cấm biến `$var`, wildcard `*`, `-Recurse`). Nếu **DELETE** đang tắt, không tự chạy lệnh xóa mà báo `NEEDS_COORDINATOR`.
+  - Nếu task cần xóa file và quyền **DELETE** đang bật, hãy chạy `Remove-Item -LiteralPath 'rel/path1','rel/path2'` (hoặc `rm` / `git rm`) thành **một lệnh `run_command` độc lập** với **đường dẫn literal tường minh nằm trong `ownedPaths`** (không ghép chung lệnh test, pipe hay biến PowerShell; cấm biến `$var`, wildcard `*`, `-Recurse`). Nếu **DELETE** đang tắt, không tự chạy lệnh xóa mà báo `NEEDS_COORDINATOR`.
   - Không chạy global build/install đồng thời; chỉ chạy `doneCheck` phạm vi hẹp nếu được cho phép.
 - **Khi prompt ghi rõ `Full workspace allowed (running solo)`** (chỉ có 1 worker đang chạy):
   - Được phép tạo/sửa mọi file không phải secret bên trong workspace, bao gồm tải/ghi asset nhị phân (`.ttf`, `.png`, `.pdf`, ...) bằng PowerShell (`New-Item`, `Invoke-WebRequest -OutFile`) hoặc Node script.
@@ -24,8 +24,9 @@ description: 'Quy tắc thực thi cho CLI worker chạy song song trên cùng 1
 - Ưu tiên bố cục phẳng, gọn, sắc nét (`border-radius` vừa phải `2px-6px`, viền mảnh), đồng bộ với design system sẵn có của dự án.
 
 ## Khi bị Hook Guard chặn (`decision: deny`)
-- **Không retry** và **không tìm cách lách** qua lệnh shell.
-- Dừng lượt ngay và trả báo cáo JSON với:
+- Với các lỗi **quyền hạn / phạm vi / bảo mật** (thiếu quyền `DELETE`, ngoài `ownedPaths`, ngoài workspace, file secret, `.agy-run/`, `.git/`): **không retry**, dừng lượt ngay và leo thang `NEEDS_COORDINATOR`.
+- Riêng nếu bị chặn thuần túy do **cú pháp ghép chuỗi lệnh xóa** (ví dụ `Remove-Item` ghép chung lệnh test/biến/pipe trong cùng 1 `run_command`), được phép tự tách thành lệnh đơn `Remove-Item -LiteralPath '<file>'` và chạy lại đúng **1 lần** trước khi leo thang.
+- Khi leo thang, trả báo cáo JSON với:
   - `status: "NEEDS_COORDINATOR"`
   - `escalation`: `{ "reason": "...", "targetPathOrCmd": "...", "proposal": "..." }`
 - **Không bao giờ hỏi thẳng người dùng**; mọi vướng mắc đi qua Coordinator.

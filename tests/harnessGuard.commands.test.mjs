@@ -746,7 +746,25 @@ describe("agy-harness-guard: commands, paths & safety guards", () => {
       );
       assert.deepEqual(allowedLiteral, {});
 
-      // Variables ($d, $l), wildcards, -Recurse, out-of-scope, forbidden, and control-plane deletes stay denied
+      // Chained read-only/test/foreach segments alongside a valid literal delete succeed
+      const allowedChained = runGuard(
+        {
+          hookEventName: "PreToolUse",
+          cwd: ws,
+          toolCall: {
+            name: "run_command",
+            args: {
+              CommandLine:
+                "Remove-Item -LiteralPath 'src/legacy/old1.ts'; node --test tests/a.test.mjs; $testExit = $LASTEXITCODE; foreach ($f in 'a','b') { Write-Host \"$f\" }",
+            },
+          },
+        },
+        scopedEnv
+      );
+      assert.deepEqual(allowedChained, {});
+
+      // Variables ($d, $l), wildcards, -Recurse, out-of-scope, forbidden, control-plane,
+      // directory changes, and chained mutations/redirections stay denied
       for (const badCmd of [
         `$d='src/legacy'; Remove-Item -LiteralPath "$d/old1.ts"`,
         `Remove-Item src/legacy/*.ts`,
@@ -754,6 +772,11 @@ describe("agy-harness-guard: commands, paths & safety guards", () => {
         `Remove-Item -LiteralPath 'src/legacy/keep.ts'`,
         `Remove-Item -LiteralPath 'src/other.ts'`,
         `Remove-Item -LiteralPath '.git/config'`,
+        `cd ..; Remove-Item -LiteralPath 'src/legacy/old1.ts'`,
+        `Set-Location C:\\Windows; Remove-Item -LiteralPath 'src/legacy/old1.ts'`,
+        `if ($true) { cd .. }; Remove-Item -LiteralPath 'src/legacy/old1.ts'`,
+        `(Set-Location ..); Remove-Item -LiteralPath 'src/legacy/old1.ts'`,
+        `Remove-Item -LiteralPath 'src/legacy/old1.ts'; Write-Host "x" > out.txt`,
       ]) {
         const res = runGuard(
           { hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "run_command", args: { CommandLine: badCmd } } },
@@ -761,6 +784,24 @@ describe("agy-harness-guard: commands, paths & safety guards", () => {
         );
         assert.equal(res.decision, "deny", `Expected deny for Harness delete: ${badCmd}`);
       }
+
+      // In-memory PowerShell Parser::ParseInput syntax check is allowed during read-only spec-r2 stage
+      const specEnv = { AGY_HARNESS_RUN: "run-1", AGY_HARNESS_TASK: "spec-r2" };
+      const allowedParseInput = runGuard(
+        {
+          hookEventName: "PreToolUse",
+          cwd: ws,
+          toolCall: {
+            name: "run_command",
+            args: {
+              CommandLine:
+                "$e=$null; [System.Management.Automation.Language.Parser]::ParseInput('Remove-Item x > y', [ref]$null, [ref]$e)",
+            },
+          },
+        },
+        specEnv
+      );
+      assert.deepEqual(allowedParseInput, {});
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }
