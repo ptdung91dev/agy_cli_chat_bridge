@@ -7,6 +7,350 @@ function pickReportCopy(locale: UiLocale, en: string, vi: string, ja: string): s
   return locale === "vi" ? vi : locale === "ja" ? ja : en;
 }
 
+const OUTCOME_LABELS: Record<RunFinalReport["outcome"], { en: string; vi: string; ja: string }> = {
+  completed: { en: "Completed", vi: "Hoàn thành", ja: "完了" },
+  failed: { en: "Failed", vi: "Thất bại", ja: "失敗" },
+  stopped: { en: "Stopped", vi: "Đã dừng", ja: "停止" },
+  waiting_user: { en: "Waiting for input", vi: "Đang chờ phản hồi", ja: "確認待ち" },
+  paused: { en: "Paused", vi: "Tạm dừng", ja: "一時停止" },
+};
+
+/** Format a human-readable localized outcome label (browser + Node safe). */
+export function formatOutcomeLabel(
+  outcome: RunFinalReport["outcome"],
+  locale: UiLocale = "en"
+): string {
+  const entry = OUTCOME_LABELS[outcome];
+  return entry ? entry[locale] : String(outcome || "");
+}
+
+function stripLongDashes(text: string): string {
+  return String(text || "")
+    .replace(/(\d)\s*[–—―]\s*(\d)/g, "$1-$2")
+    .replace(/([:;,.\u3002])\s*[—―–]\s*/g, "$1 ")
+    .replace(/\s+[—―–]\s+/g, ", ")
+    .replace(/[—―–]+/g, "-");
+}
+
+function maskProtectedSpans(input: string): { masked: string; restore: (s: string) => string } {
+  const tokens: string[] = [];
+  const stash = (match: string): string => {
+    const id = tokens.length;
+    tokens.push(match);
+    return `\uE000${id}\uE001`;
+  };
+  // Protect fenced code, inline code, and URLs before splitting dense prose.
+  const masked = input
+    .replace(/```[\s\S]*?```/g, stash)
+    .replace(/`[^`\r\n]+`/g, stash)
+    .replace(/https?:\/\/[^\s<>]+/g, (rawUrl) => {
+      let url = rawUrl;
+      let trailing = "";
+      while (/[.,;:!?'"\]]$/.test(url)) {
+        trailing = url.slice(-1) + trailing;
+        url = url.slice(0, -1);
+      }
+      while (url.endsWith(")")) {
+        const opens = (url.match(/\(/g) || []).length;
+        const closes = (url.match(/\)/g) || []).length;
+        if (closes > opens) {
+          trailing = ")" + trailing;
+          url = url.slice(0, -1);
+        } else {
+          break;
+        }
+      }
+      return `${stash(url)}${trailing}`;
+    });
+  const restore = (s: string): string =>
+    s.replace(/\uE000(\d+)\uE001/g, (_, idx) => tokens[Number(idx)] ?? "");
+  return { masked, restore };
+}
+
+function cleanLeadText(lead: string): string {
+  return lead.replace(/[:;,\s]+$/g, "").trim();
+}
+
+function splitParagraphIntoLeadAndBullets(paragraph: string): { lead: string; bullets: string[] } {
+  const trimmed = paragraph.trim();
+  if (!trimmed) return { lead: "", bullets: [] };
+
+  const { masked, restore } = maskProtectedSpans(trimmed);
+  const lines = masked.split(/\r?\n/);
+
+  // 1) Explicit line-start bullet or numbered list items
+  const bulletLineRe = /^\s*(?:[-*•]|\d+[.)])\s+(.*)$/;
+  if (lines.some((l) => bulletLineRe.test(l))) {
+    const leadLines: string[] = [];
+    const bullets: string[] = [];
+    for (const rawLine of lines) {
+      const m = bulletLineRe.exec(rawLine);
+      if (m) {
+        const item = m[1].trim();
+        if (item) bullets.push(restore(item));
+      } else if (bullets.length === 0) {
+        if (rawLine.trim()) leadLines.push(rawLine.trim());
+      } else if (rawLine.trim()) {
+        bullets[bullets.length - 1] = `${bullets[bullets.length - 1]} ${restore(rawLine.trim())}`;
+      }
+    }
+    if (bullets.length > 0) {
+      return { lead: restore(leadLines.join(" ").trim()), bullets };
+    }
+  }
+
+  const singleLine = masked.replace(/\s*\r?\n\s*/g, " ").trim();
+
+  // 2) Inline tier/layer labels: "Tầng 1: ... Tầng 2: ... Lưu ý theo R5: ..."
+  const tierMarkerRe = /(?:^|[\s.;:。\u3002])((?:Tầng|Tier|Layer)\s*\d+\s*[:：]|第\s*\d+\s*[層段階]\s*[:：])/gi;
+  const tierMatches: Array<{ start: number; markerStart: number }> = [];
+  let tm: RegExpExecArray | null;
+  while ((tm = tierMarkerRe.exec(singleLine)) !== null) {
+    const markerIdx = tm.index + tm[0].length - tm[1].length;
+    tierMatches.push({ start: tm.index, markerStart: markerIdx });
+  }
+  if (tierMatches.length >= 2) {
+    const leadRaw = singleLine.slice(0, tierMatches[0].markerStart).trim();
+    const rawBullets: string[] = [];
+    for (let i = 0; i < tierMatches.length; i++) {
+      const start = tierMatches[i].markerStart;
+      const end = i + 1 < tierMatches.length ? tierMatches[i + 1].markerStart : singleLine.length;
+      const chunk = singleLine.slice(start, end).trim();
+      if (!chunk) continue;
+      if (i === tierMatches.length - 1) {
+        // Also peel off a trailing note sentence like "Lưu ý theo R5: ..." / "Note: ..."
+        const noteRe = /(?:[.;。\u3002]\s+)((?:Lưu ý(?:\s+theo\s+[\w-]+)?|Ghi chú|Note|Caveat|注意)\s*[:：][\s\S]+)$/i;
+        const nm = noteRe.exec(chunk);
+        if (nm && nm.index > 0) {
+          const mainPart = chunk.slice(0, nm.index + 1).trim();
+          const notePart = nm[1].trim();
+          if (mainPart) rawBullets.push(restore(mainPart));
+          if (notePart) rawBullets.push(restore(notePart));
+          continue;
+        }
+      }
+      rawBullets.push(restore(chunk));
+    }
+    if (rawBullets.length >= 2) {
+      return { lead: restore(cleanLeadText(leadRaw)), bullets: rawBullets };
+    }
+  }
+
+  // 3) Inline sequential parenthesized numbers: "(1) ... (2) ... (3) ..."
+  const numMarkerRe = /(?:^|[\s:;.,。\u3002])\((\d{1,2})\)\s+/g;
+  const seqMarkers: Array<{ num: number; markerStart: number; contentStart: number }> = [];
+  let nm: RegExpExecArray | null;
+  let expected = 1;
+  while ((nm = numMarkerRe.exec(singleLine)) !== null) {
+    const n = Number(nm[1]);
+    if (n === expected) {
+      const tokenStr = `(${nm[1]})`;
+      const markerStart = nm.index + nm[0].indexOf(tokenStr);
+      seqMarkers.push({ num: n, markerStart, contentStart: nm.index + nm[0].length });
+      expected += 1;
+    }
+  }
+  if (seqMarkers.length >= 2) {
+    const leadRaw = singleLine.slice(0, seqMarkers[0].markerStart).trim();
+    const bullets: string[] = [];
+    for (let i = 0; i < seqMarkers.length; i++) {
+      const start = seqMarkers[i].contentStart;
+      const end = i + 1 < seqMarkers.length ? seqMarkers[i + 1].markerStart : singleLine.length;
+      const chunk = restore(singleLine.slice(start, end).trim());
+      if (chunk) bullets.push(chunk);
+    }
+    if (bullets.length >= 2) {
+      return { lead: restore(cleanLeadText(leadRaw)), bullets };
+    }
+  }
+
+  return { lead: restore(singleLine), bullets: [] };
+}
+
+/**
+ * Split dense report prose (numbered "(1)...(2)...", "Tầng 1:... Tầng 2:...", or "- " lists)
+ * into a concise lead line and bullet items without breaking URLs or code spans.
+ */
+export function splitReportSummary(text: string): { lead: string; bullets: string[] } {
+  const normalized = String(text || "").replace(/\r\n/g, "\n").trim();
+  if (!normalized) return { lead: "", bullets: [] };
+
+  const paragraphs = normalized
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (paragraphs.length === 1) {
+    return splitParagraphIntoLeadAndBullets(paragraphs[0]);
+  }
+
+  let lead = "";
+  const bullets: string[] = [];
+  for (let i = 0; i < paragraphs.length; i++) {
+    const parsed = splitParagraphIntoLeadAndBullets(paragraphs[i]);
+    if (i === 0) {
+      lead = parsed.lead;
+      bullets.push(...parsed.bullets);
+    } else if (parsed.bullets.length > 0) {
+      if (parsed.lead) {
+        bullets.push(`${cleanLeadText(parsed.lead)}: ${parsed.bullets[0]}`);
+        bullets.push(...parsed.bullets.slice(1));
+      } else {
+        bullets.push(...parsed.bullets);
+      }
+    } else if (parsed.lead) {
+      if (!lead) lead = parsed.lead;
+      else bullets.push(parsed.lead);
+    }
+  }
+  return { lead, bullets };
+}
+
+function truncatePreservingSpans(text: string, maxChars: number): string {
+  const cleaned = text.trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  const limit = Math.max(12, maxChars - 3);
+  const { masked, restore } = maskProtectedSpans(cleaned);
+
+  // Build candidate cut directly on original string without splitting a protected span.
+  let out = "";
+  const re = /\uE000(\d+)\uE001|[^\uE000]+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masked)) !== null) {
+    if (m[1] !== undefined) {
+      const realSpan = restore(m[0]);
+      if (out.length + realSpan.length <= limit) {
+        out += realSpan;
+      } else {
+        break;
+      }
+    } else {
+      const remaining = limit - out.length;
+      if (remaining <= 0) break;
+      if (m[0].length <= remaining) {
+        out += m[0];
+      } else {
+        const slice = m[0].slice(0, remaining);
+        const lastSpace = slice.lastIndexOf(" ");
+        out += lastSpace > Math.floor(remaining * 0.4) ? slice.slice(0, lastSpace) : slice;
+        break;
+      }
+    }
+  }
+  const trimmedOut = out.replace(/[,;:(\s]+$/g, "").trim();
+  if (!trimmedOut) return `${cleaned.slice(0, limit).trim()}...`;
+  return `${trimmedOut}...`;
+}
+
+/** Extract a concise, single-line user-friendly summary without cutting URLs or code spans. */
+export function extractConciseSummary(text: string, maxChars: number = 220): string {
+  const normalized = stripLongDashes(String(text || "").replace(/\r\n/g, "\n"))
+    .replace(/^\s*#+\s+/, "")
+    .trim();
+  if (!normalized) return "";
+
+  const { lead, bullets } = splitReportSummary(normalized);
+  const cleanLead = lead.replace(/\s+/g, " ").trim();
+  const base =
+    cleanLead && (cleanLead.length >= 24 || bullets.length === 0)
+      ? cleanLead
+      : bullets.length > 0
+      ? cleanLead
+        ? `${cleanLeadText(cleanLead)}: ${bullets[0].replace(/\s+/g, " ").trim()}`
+        : bullets[0].replace(/\s+/g, " ").trim()
+      : normalized.replace(/\s+/g, " ").trim();
+
+  if (base.length <= maxChars) return base;
+
+  const { masked, restore } = maskProtectedSpans(base);
+  const sentenceRe = /([.!?](?:\s+|$)|[\u3002])/g;
+  let sm: RegExpExecArray | null;
+  while ((sm = sentenceRe.exec(masked)) !== null) {
+    const endIdx = sm.index + 1;
+    const candidate = restore(masked.slice(0, endIdx)).trim();
+    if (candidate.length >= 28 && candidate.length <= maxChars) {
+      return candidate;
+    }
+    if (candidate.length > maxChars) break;
+  }
+
+  return truncatePreservingSpans(base, maxChars);
+}
+
+function normalizeForDedupe(text: string): string {
+  return String(text || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.。\u3002]+$/g, "")
+    .toLowerCase();
+}
+
+function isBlockingCauseParagraph(paragraph: string): boolean {
+  return /^(?:root cause|blocking issue|nguyên nhân|vấn đề đang chờ|停止理由|保留中の課題)\b/i.test(
+    paragraph.trim()
+  );
+}
+
+/**
+ * Remove completed task summaries that are repeated verbatim inside executiveSummary.
+ * Works on both freshly built reports and legacy state.finalReport payloads.
+ */
+export function dedupeExecutiveSummary(
+  executiveSummary: string | undefined,
+  workDone: Array<{ taskId?: string; title?: string; status?: string; summary?: string }> = [],
+  outcome?: RunFinalReport["outcome"]
+): string {
+  const raw = String(executiveSummary || "").replace(/\r\n/g, "\n").trim();
+  if (!raw) return "";
+
+  const taskSummaryNorms = new Set<string>();
+  for (const w of workDone || []) {
+    if (w.status && w.status !== "completed") continue;
+    const norm = normalizeForDedupe(w.summary || "");
+    if (norm.length >= 16) taskSummaryNorms.add(norm);
+  }
+
+  const paragraphs = raw
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  for (const p of paragraphs) {
+    const pNorm = normalizeForDedupe(p);
+    if (!pNorm) continue;
+    const keepForced = outcome && outcome !== "completed" && isBlockingCauseParagraph(p);
+    if (!keepForced && taskSummaryNorms.has(pNorm)) {
+      continue;
+    }
+    if (seen.has(pNorm)) continue;
+
+    // Handle legacy single-newline concatenation where a line duplicates a long task summary.
+    if (!keepForced && p.includes("\n") && taskSummaryNorms.size > 0) {
+      const subLines = p.split(/\n/).map((l) => l.trim()).filter(Boolean);
+      const filteredLines = subLines.filter((line) => {
+        const lNorm = normalizeForDedupe(line);
+        return !(lNorm.length >= 24 && taskSummaryNorms.has(lNorm));
+      });
+      if (filteredLines.length === 0) continue;
+      const rejoined = filteredLines.join("\n");
+      const rNorm = normalizeForDedupe(rejoined);
+      if (!seen.has(rNorm)) {
+        seen.add(rNorm);
+        kept.push(rejoined);
+      }
+      continue;
+    }
+
+    seen.add(pNorm);
+    kept.push(p);
+  }
+
+  return kept.join("\n\n");
+}
+
 const CATEGORY_LABELS: Record<TriageDecision["category"], { en: string; vi: string; ja: string }> = {
   qa_or_audit: {
     en: "Read-only research / audit",
@@ -174,17 +518,25 @@ export function buildRunFinalReport(
   }
   if (state.acceptanceSummary?.trim()) {
     executiveParts.push(state.acceptanceSummary.trim());
-  }
-  const doneSummaries = completedTasks
-    .map((w) => w.summary)
-    .filter((s) => s.length > 0 && s !== state.acceptanceSummary?.trim());
-  if (doneSummaries.length > 0) {
-    for (const s of doneSummaries) {
-      if (!executiveParts.includes(s)) executiveParts.push(s);
+  } else {
+    const conciseInterp = state.spec?.interpretation?.trim()
+      ? extractConciseSummary(state.spec.interpretation.trim(), 240)
+      : "";
+    if (conciseInterp) {
+      executiveParts.push(conciseInterp);
     }
-  }
-  if (executiveParts.length === 0 && state.spec?.interpretation?.trim()) {
-    executiveParts.push(state.spec.interpretation.trim());
+    if (completedTasks.length > 0 && (outcome === "completed" || executiveParts.length === 0)) {
+      const taskBullets = completedTasks
+        .map((w) => {
+          const concise = extractConciseSummary(w.summary, 160);
+          return concise ? `- ${w.title}: ${concise}` : "";
+        })
+        .filter(Boolean)
+        .slice(0, 3);
+      if (taskBullets.length > 0) {
+        executiveParts.push(taskBullets.join("\n"));
+      }
+    }
   }
 
   const rootCauseOrAnalysis = state.spec?.interpretation?.trim() || state.triage?.reason?.trim() || undefined;
@@ -295,10 +647,16 @@ export function formatRunReportMarkdown(
   report: RunFinalReport,
   locale: UiLocale = "en"
 ): string {
+  const outcomeLabel = formatOutcomeLabel(report.outcome, locale);
+  const showStageCode =
+    Boolean(state.stage) &&
+    state.stage.toUpperCase() !== report.outcome.toUpperCase();
+  const outcomeValue = showStageCode ? `${outcomeLabel} (${state.stage})` : outcomeLabel;
+
   const lines: string[] = [
     `# ${pickReportCopy(locale, "Run Summary Report", "Báo cáo tổng hợp kết quả", "実行結果レポート")}: ${state.runId}`,
     "",
-    `- **${pickReportCopy(locale, "Outcome", "Trạng thái", "結果")}**: ${report.outcome.toUpperCase()} (${state.stage})`,
+    `- **${pickReportCopy(locale, "Outcome", "Trạng thái", "結果")}**: ${outcomeValue}`,
     `- **${pickReportCopy(locale, "Summary", "Tóm tắt", "要約")}**: ${report.headline}`,
     ...(report.triageLabel
       ? [`- **${pickReportCopy(locale, "Task type", "Loại yêu cầu", "分類")}**: ${report.triageLabel}`]
@@ -311,14 +669,35 @@ export function formatRunReportMarkdown(
     "",
   ];
 
-  if (report.executiveSummary) {
+  const cleanedExec = dedupeExecutiveSummary(
+    report.executiveSummary,
+    report.workDone,
+    report.outcome
+  );
+  const execText = cleanedExec || report.acceptanceSummary?.trim() || "";
+  if (execText || report.intentCheck) {
     lines.push(
-      `## ${pickReportCopy(locale, "Conclusion & Key Outcomes", "Kết luận & Kết quả chính", "結論・主な結果")}`,
-      report.executiveSummary,
-      ""
+      `## ${pickReportCopy(locale, "Conclusion & Key Outcomes", "Kết luận & Kết quả chính", "結論・主な結果")}`
     );
+    if (execText) {
+      const { lead, bullets } = splitReportSummary(execText);
+      if (bullets.length > 0) {
+        if (lead) {
+          lines.push(lead, "");
+        }
+        for (const bullet of bullets) {
+          lines.push(`- ${bullet}`);
+        }
+        lines.push("");
+      } else if (lead) {
+        lines.push(lead, "");
+      }
+    }
     if (report.intentCheck) {
-      lines.push(`- **Intent check**: ${report.intentCheck}`, "");
+      lines.push(
+        `- **${pickReportCopy(locale, "Intent check", "Đối chiếu yêu cầu gốc", "元の依頼との整合性")}**: ${report.intentCheck}`,
+        ""
+      );
     }
   }
 
@@ -385,7 +764,7 @@ export function formatRunReportMarkdown(
     lines.push("");
   }
 
-  return lines.join("\n");
+  return stripLongDashes(lines.join("\n"));
 }
 
 export function formatQaReportMarkdown(

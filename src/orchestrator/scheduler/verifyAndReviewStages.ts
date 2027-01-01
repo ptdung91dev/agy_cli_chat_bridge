@@ -1237,6 +1237,10 @@ export async function runFinalAcceptanceStage(
     `Individual AC logs are stored under .agy-run/${state.runId}/evidence/<acId>.log (extension is .log, not .txt).`,
     `Do NOT use shell output redirection ('>'/'>>') or write temp files to $env:TEMP; run 'git diff -- <file>' or 'read_file' directly so HARNESS_GUARD does not block.`,
     `Touched files: ${state.touchedFiles.join(", ")}`,
+    `Writing guidelines for JSON 'summary' and 'intentCheck' (read by the end user):`,
+    `- 'summary': 1 concise conclusion sentence + at most 3-4 short bullet points ('- ...') explaining what changed for the user and any real caveat or remaining risk. Do NOT dump raw AC ID lists (e.g. R1-AC1..R5-AC2), internal function names, or repeat worker logs verbatim; summarize check counts naturally (e.g. "9/9 checks passed").`,
+    `- 'intentCheck': 1-2 short plain-language sentences stating whether the original user request is satisfied and any real gap.`,
+    `- NEVER use long dashes ('—', '―', '–'); use standard punctuation (comma, colon, period, parentheses, or '·').`,
   ].join("\n");
 
   ctx.upsertAgent(state, {

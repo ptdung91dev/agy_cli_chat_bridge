@@ -4,6 +4,13 @@ import type {
   RunState,
 } from "../../src/orchestrator/types.js";
 import { t, type UiLocale } from "../../src/shared/i18n.js";
+import {
+  dedupeExecutiveSummary,
+  extractConciseSummary,
+  formatOutcomeLabel,
+  splitReportSummary,
+} from "../../src/shared/runReport.js";
+import { renderMarkdown } from "../markdown.js";
 import { escapeHtml } from "../shared/domUtils.js";
 import {
   buildConsoleLogRows,
@@ -623,6 +630,38 @@ export function buildInspectorHtml(opts: InspectorTemplateOptions): string {
     </div>`;
 }
 
+function formatShortFilePath(rawPath: string): string {
+  const clean = String(rawPath || "").trim();
+  const normalized = clean.replace(/\\/g, "/");
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length <= 2 && clean.length <= 36) return clean;
+  if (parts.length >= 3) {
+    const tail = parts.slice(-2).join("/");
+    return tail.length <= 36 ? `.../${tail}` : `.../${parts[parts.length - 1]}`;
+  }
+  return clean.length > 40 ? `...${clean.slice(-37)}` : clean;
+}
+
+function renderReportNoteHtml(note: string): string {
+  const match = String(note || "").match(/^\[([^\]]+)\]\s*(.*)$/);
+  if (!match) {
+    return `<div class="h-report-note"><span class="h-report-note-bullet">•</span><span class="h-report-note-text">${escapeHtml(note)}</span></div>`;
+  }
+  const tagText = match[1].trim();
+  const bodyText = match[2].trim();
+  const tagCls = /fail|lỗi|error|blocker|major|stale|unverified/i.test(tagText)
+    ? "h-report-note-tag is-warn"
+    : "h-report-note-tag";
+  return `<div class="h-report-note"><span class="${tagCls}">${escapeHtml(tagText)}</span><span class="h-report-note-text">${escapeHtml(bodyText)}</span></div>`;
+}
+
+function renderBulletListHtml(bullets: string[]): string {
+  if (bullets.length === 0) return "";
+  return `<ul class="h-report-bullet-list">${bullets
+    .map((b) => `<li>${escapeHtml(b)}</li>`)
+    .join("")}</ul>`;
+}
+
 export function buildReportViewHtml(run: RunState, locale: UiLocale, running: boolean): string {
   const safeRun: RunState = run.qaReport
     ? {
@@ -644,16 +683,7 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
   const durLabel = formatElapsedDuration(computeRunElapsedMs(run, running));
   const copyLabel = locale === "ja" ? "コピー" : "Copy";
   const openFileBtnLabel = locale === "vi" ? "Mở file" : locale === "ja" ? "開く" : "Open file";
-  const statusLabel =
-    rep.outcome === "completed"
-      ? locale === "vi" ? "Hoàn thành" : locale === "ja" ? "完了" : "Completed"
-      : rep.outcome === "failed"
-      ? locale === "vi" ? "Thất bại" : locale === "ja" ? "失敗" : "Failed"
-      : rep.outcome === "stopped"
-      ? locale === "vi" ? "Đã dừng" : locale === "ja" ? "停止" : "Stopped"
-      : rep.outcome === "waiting_user"
-      ? locale === "vi" ? "Chờ xác nhận" : locale === "ja" ? "確認待ち" : "Waiting"
-      : locale === "vi" ? "Tạm dừng" : locale === "ja" ? "一時停止" : "Paused";
+  const statusLabel = formatOutcomeLabel(rep.outcome, locale);
   const secConclusion =
     rep.outcome === "completed"
       ? locale === "vi"
@@ -666,23 +696,249 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
       : locale === "ja"
       ? "停止理由・現状"
       : "Stop Reason & Current State";
-  const secRequest = locale === "vi" ? "Yêu cầu & Đính kèm" : locale === "ja" ? "依頼・添付" : "Request & Attachments";
+  const secRequest =
+    locale === "vi" ? "Yêu cầu gốc & Đính kèm" : locale === "ja" ? "元の依頼・添付" : "Original Request & Attachments";
   const reportAttHtml = buildRunAttachmentsHtml(run, locale, false);
-  const secExcerpt = locale === "vi" ? "Nội dung báo cáo chi tiết" : locale === "ja" ? "成果物レポート抜粋" : "Detailed Deliverable Preview";
+  const secExcerpt =
+    locale === "vi" ? "Nội dung báo cáo chi tiết" : locale === "ja" ? "成果物レポート抜粋" : "Detailed Deliverable Preview";
   const secWork = locale === "vi" ? "Công việc đã thực hiện" : locale === "ja" ? "実施内容" : "Work Completed";
   const secFiles = locale === "vi" ? "File đã thay đổi" : locale === "ja" ? "変更ファイル" : "Changed Files";
-  const secVerify = locale === "vi" ? "Kết quả kiểm chứng" : locale === "ja" ? "検証結果" : "Verification";
+  const secVerify = locale === "vi" ? "Kiểm tra máy" : locale === "ja" ? "自動検証" : "Machine Checks";
   const secQa = locale === "vi" ? "QA · Kiểm thử" : locale === "ja" ? "QA テスト" : "QA Testing";
-  const secScope = locale === "vi" ? "Phạm vi & Yêu cầu đã phân tích" : locale === "ja" ? "分析された範囲と目標" : "Analyzed Scope & Goals";
+  const secScope =
+    locale === "vi" ? "Phạm vi & Mục tiêu đã phân tích" : locale === "ja" ? "分析された範囲と目標" : "Analyzed Scope & Goals";
   const secNotes = locale === "vi" ? "Lưu ý / Rủi ro / Vấn đề" : locale === "ja" ? "リスク・課題・メモ" : "Risks, Issues & Notes";
+  const intentLabel =
+    locale === "vi" ? "Đối chiếu yêu cầu gốc" : locale === "ja" ? "元の依頼との照合" : "Intent check";
+  const moreAuditLabel =
+    locale === "vi"
+      ? "Xem chi tiết kiểm toán"
+      : locale === "ja"
+      ? "監査・詳細を見る"
+      : "Show full audit details";
+  const moreTaskLabel =
+    locale === "vi" ? "Xem chi tiết kỹ thuật" : locale === "ja" ? "技術詳細を見る" : "Show technical details";
+  const kpiTasksLabel = locale === "vi" ? "Công việc" : locale === "ja" ? "タスク" : "Tasks";
+  const kpiFilesLabel = locale === "vi" ? "File thay đổi" : locale === "ja" ? "変更ファイル" : "Files Changed";
+  const kpiChecksLabel = locale === "vi" ? "Kiểm tra máy" : locale === "ja" ? "自動検証" : "Machine Checks";
+  const kpiQaLabel = "QA";
+  const allChecksPassedLbl =
+    locale === "vi" ? "Đạt tất cả" : locale === "ja" ? "全件合格" : "All passed";
+  const failedCountLbl = (n: number) =>
+    locale === "vi" ? `${n} trượt` : locale === "ja" ? `${n} 件失敗` : `${n} failed`;
+  const noChecksLbl =
+    locale === "vi" ? "Không có" : locale === "ja" ? "なし" : "None";
+  const showFullReqLbl =
+    locale === "vi" ? "Xem toàn bộ yêu cầu" : locale === "ja" ? "依頼全文を見る" : "Show full request";
+
+  const completedTasks = rep.workDone.filter((w) => w.status === "completed").length;
+  const qaObj = safeRun.qaReport;
+  const qaTestsRun = qaObj && Array.isArray(qaObj.testsRun) ? qaObj.testsRun : [];
+  const qaPassedCount = qaTestsRun.filter((tr) => tr.passed).length;
+  const qaIsWarn = Boolean(qaObj && (qaObj.stale || qaObj.unverifiedExecution));
+  const qaKpiCls = !qaObj
+    ? ""
+    : qaObj.verdict !== "PASS"
+    ? "is-fail"
+    : qaIsWarn
+    ? "is-warn"
+    : "is-pass";
+  const checksKpiCls =
+    rep.verification.total === 0
+      ? ""
+      : rep.verification.failed > 0
+      ? "is-fail"
+      : "is-pass";
+  const tasksKpiCls =
+    rep.workDone.length === 0
+      ? ""
+      : completedTasks === rep.workDone.length
+      ? "is-pass"
+      : rep.outcome === "failed"
+      ? "is-fail"
+      : "";
+
+  const kpiGridHtml = `<div class="h-report-kpi-grid">
+    <div class="h-report-kpi ${tasksKpiCls}">
+      <span class="h-report-kpi-lbl">${escapeHtml(kpiTasksLabel)}</span>
+      <span class="h-report-kpi-val">${escapeHtml(`${completedTasks}/${rep.workDone.length}`)}</span>
+    </div>
+    <div class="h-report-kpi">
+      <span class="h-report-kpi-lbl">${escapeHtml(kpiFilesLabel)}</span>
+      <span class="h-report-kpi-val">${escapeHtml(String(rep.changedFiles.length))}</span>
+    </div>
+    <div class="h-report-kpi ${checksKpiCls}">
+      <span class="h-report-kpi-lbl">${escapeHtml(kpiChecksLabel)}</span>
+      <span class="h-report-kpi-val">${escapeHtml(`${rep.verification.passed}/${rep.verification.total}`)}</span>
+    </div>
+    ${
+      qaObj
+        ? `<div class="h-report-kpi ${qaKpiCls}">
+            <span class="h-report-kpi-lbl">${escapeHtml(kpiQaLabel)}</span>
+            <span class="h-report-kpi-val">${escapeHtml(`${qaObj.verdict} · ${qaPassedCount}/${qaTestsRun.length}`)}</span>
+          </div>`
+        : ""
+    }
+  </div>`;
+
+  // Always deduplicate verbatim completed task summaries from executiveSummary (including legacy state.json)
+  const dedupedExec = dedupeExecutiveSummary(rep.executiveSummary, rep.workDone, rep.outcome);
+  const execText = dedupedExec || (rep.outcome === "completed" ? rep.acceptanceSummary?.trim() || "" : "");
+  let calloutBodyHtml = "";
+  if (execText) {
+    const parsedExec = splitReportSummary(execText);
+    const isLongExec = execText.length > 420;
+    if (parsedExec.bullets.length > 0) {
+      const visibleLead = parsedExec.lead
+        ? isLongExec && parsedExec.lead.length > 220
+          ? extractConciseSummary(parsedExec.lead, 200)
+          : parsedExec.lead
+        : "";
+      const visibleBullets = isLongExec
+        ? parsedExec.bullets.slice(0, 4).map((b) => extractConciseSummary(b, 150))
+        : parsedExec.bullets;
+      const hiddenMoreContent = `${parsedExec.lead ? `<div class="h-report-text">${escapeHtml(parsedExec.lead)}</div>` : ""}${renderBulletListHtml(parsedExec.bullets)}`;
+      calloutBodyHtml = `
+        ${visibleLead ? `<div class="h-report-text">${escapeHtml(visibleLead)}</div>` : ""}
+        ${renderBulletListHtml(visibleBullets)}
+        ${
+          isLongExec
+            ? `<details class="h-report-more">
+                <summary class="h-report-more-summary">${escapeHtml(moreAuditLabel)}</summary>
+                <div class="h-report-more-body">${hiddenMoreContent}</div>
+              </details>`
+            : ""
+        }`;
+    } else if (isLongExec) {
+      calloutBodyHtml = `
+        <div class="h-report-text">${escapeHtml(extractConciseSummary(execText, 240))}</div>
+        <details class="h-report-more">
+          <summary class="h-report-more-summary">${escapeHtml(moreAuditLabel)}</summary>
+          <div class="h-report-more-body"><div class="h-report-text">${escapeHtml(execText)}</div></div>
+        </details>`;
+    } else {
+      calloutBodyHtml = `<div class="h-report-text">${escapeHtml(execText)}</div>`;
+    }
+  }
+
+  const intentHtml = rep.intentCheck
+    ? rep.intentCheck.length > 260
+      ? `<div class="h-report-intent">
+          <span class="h-report-intent-lbl">${escapeHtml(intentLabel)}:</span>
+          <span class="h-report-intent-txt">${escapeHtml(extractConciseSummary(rep.intentCheck, 200))}</span>
+          <details class="h-report-more">
+            <summary class="h-report-more-summary">${escapeHtml(moreAuditLabel)}</summary>
+            <div class="h-report-more-body"><div class="h-report-sub">${escapeHtml(rep.intentCheck)}</div></div>
+          </details>
+        </div>`
+      : `<div class="h-report-intent">
+          <span class="h-report-intent-lbl">${escapeHtml(intentLabel)}:</span>
+          <span class="h-report-intent-txt">${escapeHtml(rep.intentCheck)}</span>
+        </div>`
+    : "";
 
   const renderClickableFileChips = (files: string[]) =>
     files
       .map(
         (f) =>
-          `<button type="button" class="h-report-file is-link" data-h-open-ws-file="${escapeHtml(f)}" title="${escapeHtml(f)}">${escapeHtml(f)}</button>`
+          `<button type="button" class="h-report-file is-link" data-h-open-ws-file="${escapeHtml(f)}" title="${escapeHtml(f)}">${escapeHtml(formatShortFilePath(f))}</button>`
       )
       .join("");
+
+  const origReq = (run.originalRequest || "").trim();
+  const isLongReq = origReq.length > 160;
+  const requestSectionHtml =
+    origReq || reportAttHtml
+      ? `<section class="h-report-sec">
+          ${
+            origReq
+              ? isLongReq
+                ? `<details class="h-report-sec-details">
+                    <summary class="h-report-sec-summary h-report-sec-title-row">
+                      <span class="h-report-sec-title">${escapeHtml(secRequest)}</span>
+                      <span class="h-report-summary-hint">${escapeHtml(showFullReqLbl)}</span>
+                    </summary>
+                    <div class="h-report-details-body">
+                      <div class="h-report-text">${escapeHtml(origReq)}</div>
+                    </div>
+                  </details>`
+                : `<div class="h-report-sec-title">${escapeHtml(secRequest)}</div>
+                   <div class="h-report-text">${escapeHtml(origReq)}</div>`
+              : `<div class="h-report-sec-title">${escapeHtml(secRequest)}</div>`
+          }
+          ${reportAttHtml}
+        </section>`
+      : "";
+
+  const hasFailedChecks = rep.verification.failed > 0;
+  const checksBadgeCls =
+    rep.verification.total === 0
+      ? "is-muted"
+      : hasFailedChecks
+      ? "is-fail"
+      : "is-pass";
+  const checksBadgeText =
+    rep.verification.total === 0
+      ? noChecksLbl
+      : hasFailedChecks
+      ? failedCountLbl(rep.verification.failed)
+      : allChecksPassedLbl;
+
+  const verifySectionHtml = `<details class="h-report-sec h-report-sec-details"${hasFailedChecks ? " open" : ""}>
+    <summary class="h-report-sec-summary h-report-sec-title-row">
+      <span class="h-report-sec-title">${escapeHtml(`${secVerify} (${rep.verification.passed}/${rep.verification.total})`)}</span>
+      <span class="h-report-qa-flag ${checksBadgeCls}">${escapeHtml(checksBadgeText)}</span>
+    </summary>
+    <div class="h-report-details-body">
+      ${
+        rep.verification.total > 0
+          ? `<div class="h-insp-evidence">${(run.evidence || [])
+              .map(
+                (ev) => `<span class="h-ev-pill ${ev.passed ? "is-pass" : "is-fail"}" title="${escapeHtml(`${ev.acId}: ${ev.outputSummary}`)}">${escapeHtml(ev.acId)} ${ev.passed ? "✓" : "✕"}</span>`
+              )
+              .join("")}</div>`
+          : `<div class="h-insp-empty">-</div>`
+      }
+      ${
+        rep.verification.failedItems.length > 0
+          ? `<div class="h-report-tasks">${rep.verification.failedItems
+              .map((fi) => `<div class="h-report-err">[${escapeHtml(fi.acId)}] (exit=${fi.exitCode ?? 1}): ${escapeHtml(fi.summary)}</div>`)
+              .join("")}</div>`
+          : ""
+      }
+    </div>
+  </details>`;
+
+  const renderTaskCardHtml = (w: (typeof rep.workDone)[number]) => {
+    const rawSummary = (w.summary || "").trim();
+    const parsedTask = splitReportSummary(rawSummary);
+    const hasRichDetails = rawSummary.length > 220 || parsedTask.bullets.length >= 2;
+    const conciseTaskSummary = hasRichDetails
+      ? extractConciseSummary(rawSummary, 190)
+      : rawSummary;
+    const taskDetailsInner =
+      parsedTask.bullets.length > 0
+        ? `${parsedTask.lead ? `<div class="h-report-sub">${escapeHtml(parsedTask.lead)}</div>` : ""}${renderBulletListHtml(parsedTask.bullets)}`
+        : `<div class="h-report-sub">${escapeHtml(rawSummary)}</div>`;
+    return `<div class="h-report-task st-${escapeHtml(nodeStatusClass(w.status === "completed" ? "completed" : w.status === "failed" || w.status === "blocked" ? "failed" : w.status === "running" ? "running" : "pending"))}">
+      <div class="h-report-task-head">
+        <span class="h-node-tag">${escapeHtml(w.taskId)}</span>
+        <span class="h-report-task-title">${escapeHtml(w.title)}</span>
+        <span class="h-report-task-st">${escapeHtml(formatTaskStatusLabel(w.status, locale))}</span>
+      </div>
+      ${conciseTaskSummary ? `<div class="h-report-task-summary">${escapeHtml(conciseTaskSummary)}</div>` : ""}
+      ${
+        hasRichDetails
+          ? `<details class="h-report-more">
+              <summary class="h-report-more-summary">${escapeHtml(moreTaskLabel)}</summary>
+              <div class="h-report-more-body">${taskDetailsInner}</div>
+            </details>`
+          : ""
+      }
+      ${w.error ? `<div class="h-report-err">${escapeHtml(w.error)}</div>` : ""}
+      ${w.changedFiles.length > 0 ? `<div class="h-report-files">${renderClickableFileChips(w.changedFiles)}</div>` : ""}
+    </div>`;
+  };
 
   return `
     <div class="h-report-wrap">
@@ -697,29 +953,22 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
         </div>
       </div>
       <div class="h-report-body">
+        ${kpiGridHtml}
         <div class="h-report-callout is-${escapeHtml(rep.outcome)}">
           <div class="h-report-sec-title">${escapeHtml(secConclusion)}</div>
           <div class="h-report-headline">${escapeHtml(rep.headline)}</div>
-          ${rep.executiveSummary ? `<div class="h-report-text">${escapeHtml(rep.executiveSummary)}</div>` : ""}
-          ${rep.intentCheck ? `<div class="h-report-sub">${escapeHtml(`Intent: ${rep.intentCheck}`)}</div>` : ""}
+          ${calloutBodyHtml}
+          ${intentHtml}
         </div>
-        ${
-          run.originalRequest || reportAttHtml
-            ? `<section class="h-report-sec">
-                <div class="h-report-sec-title">${escapeHtml(secRequest)}</div>
-                ${run.originalRequest ? `<div class="h-report-text">${escapeHtml(run.originalRequest)}</div>` : ""}
-                ${reportAttHtml}
-              </section>`
-            : ""
-        }
+        ${requestSectionHtml}
         ${
           rep.deliverableExcerpt?.preview
             ? `<section class="h-report-sec">
                 <div class="h-report-sec-head">
-                  <span class="h-report-sec-title">${escapeHtml(secExcerpt)} · ${escapeHtml(rep.deliverableExcerpt.file)}</span>
-                  <button type="button" class="h-insp-btn" data-h-open-ws-file="${escapeHtml(rep.deliverableExcerpt.file)}">${escapeHtml(openFileBtnLabel)}</button>
+                  <span class="h-report-sec-title">${escapeHtml(secExcerpt)} · ${escapeHtml(formatShortFilePath(rep.deliverableExcerpt.file))}</span>
+                  <button type="button" class="h-insp-btn" data-h-open-ws-file="${escapeHtml(rep.deliverableExcerpt.file)}" title="${escapeHtml(rep.deliverableExcerpt.file)}">${escapeHtml(openFileBtnLabel)}</button>
                 </div>
-                <div class="h-report-excerpt">${escapeHtml(rep.deliverableExcerpt.preview)}</div>
+                <div class="h-report-excerpt">${renderMarkdown(rep.deliverableExcerpt.preview, copyLabel)}</div>
               </section>`
             : ""
         }
@@ -728,20 +977,7 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
           ${
             rep.workDone.length === 0
               ? `<div class="h-insp-empty">${escapeHtml(locale === "vi" ? "Không có tác vụ code nào được tạo." : locale === "ja" ? "コードタスクはありません。" : "No code tasks were scheduled.")}</div>`
-              : `<div class="h-report-tasks">${rep.workDone
-                  .map(
-                    (w) => `<div class="h-report-task st-${escapeHtml(nodeStatusClass(w.status === "completed" ? "completed" : w.status === "failed" || w.status === "blocked" ? "failed" : w.status === "running" ? "running" : "pending"))}">
-                      <div class="h-report-task-head">
-                        <span class="h-node-tag">${escapeHtml(w.taskId)}</span>
-                        <span class="h-report-task-title">${escapeHtml(w.title)}</span>
-                        <span class="h-report-task-st">${escapeHtml(formatTaskStatusLabel(w.status, locale))}</span>
-                      </div>
-                      ${w.summary ? `<div class="h-report-text">${escapeHtml(w.summary)}</div>` : ""}
-                      ${w.error ? `<div class="h-report-err">${escapeHtml(w.error)}</div>` : ""}
-                      ${w.changedFiles.length > 0 ? `<div class="h-report-files">${renderClickableFileChips(w.changedFiles)}</div>` : ""}
-                    </div>`
-                  )
-                  .join("")}</div>`
+              : `<div class="h-report-tasks">${rep.workDone.map(renderTaskCardHtml).join("")}</div>`
           }
         </section>
         <section class="h-report-sec">
@@ -752,29 +988,11 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
               : `<div class="h-report-files">${renderClickableFileChips(rep.changedFiles)}</div>`
           }
         </section>
-        <section class="h-report-sec">
-          <div class="h-report-sec-title">${escapeHtml(`${secVerify} (${rep.verification.passed}/${rep.verification.total})`)}</div>
-          ${
-            rep.verification.total > 0
-              ? `<div class="h-insp-evidence">${(run.evidence || [])
-                  .map(
-                    (ev) => `<span class="h-ev-pill ${ev.passed ? "is-pass" : "is-fail"}" title="${escapeHtml(`${ev.acId}: ${ev.outputSummary}`)}">${escapeHtml(ev.acId)} ${ev.passed ? "✓" : "✕"}</span>`
-                  )
-                  .join("")}</div>`
-              : `<div class="h-insp-empty">-</div>`
-          }
-          ${
-            rep.verification.failedItems.length > 0
-              ? `<div class="h-report-tasks">${rep.verification.failedItems
-                  .map((fi) => `<div class="h-report-err">[${escapeHtml(fi.acId)}] (exit=${fi.exitCode ?? 1}): ${escapeHtml(fi.summary)}</div>`)
-                  .join("")}</div>`
-              : ""
-          }
-        </section>
+        ${verifySectionHtml}
         ${
-          run.qaReport
+          safeRun.qaReport
             ? (() => {
-                const qa = run.qaReport;
+                const qa = safeRun.qaReport;
                 const testsRun = Array.isArray(qa.testsRun) ? qa.testsRun : [];
                 const edgeCasesChecked = Array.isArray(qa.edgeCasesChecked) ? qa.edgeCasesChecked : [];
                 const defects = Array.isArray(qa.defects) ? qa.defects : [];
@@ -812,80 +1030,91 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
                       ? `ラウンド ${qa.round}`
                       : `Round ${qa.round}`
                     : "";
-                return `<section class="h-report-sec h-report-qa-sec">
-                  <div class="h-report-sec-head">
+                const hasUnresolvedDefect = defects.some(
+                  (d) => !dismissedIds.has(d.id) && (d.severity === "blocker" || d.severity === "major")
+                );
+                const shouldOpenQa =
+                  qa.verdict !== "PASS" ||
+                  Boolean(qa.stale) ||
+                  Boolean(qa.unverifiedExecution) ||
+                  testsRun.some((tr) => !tr.passed) ||
+                  hasUnresolvedDefect;
+                return `<details class="h-report-sec h-report-sec-details h-report-qa-sec"${shouldOpenQa ? " open" : ""}>
+                  <summary class="h-report-sec-head h-report-sec-summary">
                     <span class="h-report-sec-title">${escapeHtml(`${secQa} (${qaPassed}/${testsRun.length})`)}</span>
                     <div class="h-report-qa-badges">
                       <span class="h-report-qa-pill ${qa.verdict === "PASS" ? "is-pass" : "is-fail"}">${escapeHtml(qa.verdict)}</span>
                       ${roundLbl ? `<span class="h-report-qa-flag is-muted">${escapeHtml(roundLbl)}</span>` : ""}
                       ${qa.stale ? `<span class="h-report-qa-flag is-warn">${escapeHtml(staleLbl)}</span>` : ""}
                       ${qa.unverifiedExecution ? `<span class="h-report-qa-flag is-warn">${escapeHtml(unverifiedLbl)}</span>` : ""}
-                      ${qa.markdownPath ? `<button type="button" class="h-insp-btn" data-h-open-file="qa-report.md" data-h-run-id="${escapeHtml(run.runId)}">qa-report.md</button>` : ""}
                     </div>
+                  </summary>
+                  <div class="h-report-details-body">
+                    ${qa.markdownPath ? `<div class="h-report-qa-actions"><button type="button" class="h-insp-btn" data-h-open-file="qa-report.md" data-h-run-id="${escapeHtml(run.runId)}">qa-report.md</button></div>` : ""}
+                    ${qa.summary ? `<div class="h-report-text">${escapeHtml(qa.summary)}</div>` : ""}
+                    ${
+                      testsRun.length > 0
+                        ? `<div class="h-report-qa-group">
+                            <div class="h-report-qa-sub">${escapeHtml(testsLbl)}</div>
+                            <div class="h-report-qa-list">${testsRun
+                              .map(
+                                (tr) => `<div class="h-report-qa-item">
+                                  <span class="h-ev-pill ${tr.passed ? "is-pass" : "is-fail"}">${tr.passed ? "PASS" : "FAIL"}</span>
+                                  <span class="h-report-qa-name">${escapeHtml(tr.name)}${tr.command ? ` · ${escapeHtml(tr.command)}` : ""}</span>
+                                  ${tr.details ? `<div class="h-report-sub">${escapeHtml(tr.details)}</div>` : ""}
+                                </div>`
+                              )
+                              .join("")}</div>
+                          </div>`
+                        : ""
+                    }
+                    ${
+                      edgeCasesChecked.length > 0
+                        ? `<div class="h-report-qa-group">
+                            <div class="h-report-qa-sub">${escapeHtml(`${edgeLbl} (${edgeCasesChecked.length})`)}</div>
+                            <div class="h-report-files">${edgeCasesChecked
+                              .map((ec) => `<span class="h-report-file">${escapeHtml(ec)}</span>`)
+                              .join("")}</div>
+                          </div>`
+                        : ""
+                    }
+                    ${
+                      defects.length > 0
+                        ? `<div class="h-report-qa-group">
+                            <div class="h-report-qa-sub">${escapeHtml(`${defectsLbl} (${defects.length})`)}</div>
+                            <div class="h-report-tasks">${defects
+                              .map((d) => {
+                                const isDismissed = dismissedIds.has(d.id);
+                                return `<div class="h-report-task h-report-qa-defect${isDismissed ? " is-dismissed" : ""}">
+                                  <div class="h-report-task-head">
+                                    <span class="h-node-tag">${escapeHtml(d.id)}</span>
+                                    <span class="h-report-task-title">${escapeHtml(`[${d.severity}] ${d.area}`)}</span>
+                                    ${isDismissed ? `<span class="h-report-qa-flag is-muted">${escapeHtml(dismissedLbl)}</span>` : ""}
+                                  </div>
+                                  ${d.actual ? `<div class="h-report-err">${escapeHtml(d.actual)}</div>` : ""}
+                                  ${d.expected ? `<div class="h-report-sub">${escapeHtml(`Expected: ${d.expected}`)}</div>` : ""}
+                                  ${d.reproSteps ? `<div class="h-report-sub">${escapeHtml(`Repro: ${d.reproSteps}`)}</div>` : ""}
+                                  ${d.suggestedFix ? `<div class="h-report-sub">${escapeHtml(`${fixLbl}: ${d.suggestedFix}`)}</div>` : ""}
+                                </div>`;
+                              })
+                              .join("")}</div>
+                          </div>`
+                        : ""
+                    }
                   </div>
-                  ${qa.summary ? `<div class="h-report-text">${escapeHtml(qa.summary)}</div>` : ""}
-                  ${
-                    testsRun.length > 0
-                      ? `<div class="h-report-qa-group">
-                          <div class="h-report-qa-sub">${escapeHtml(testsLbl)}</div>
-                          <div class="h-report-qa-list">${testsRun
-                            .map(
-                              (tr) => `<div class="h-report-qa-item">
-                                <span class="h-ev-pill ${tr.passed ? "is-pass" : "is-fail"}">${tr.passed ? "PASS" : "FAIL"}</span>
-                                <span class="h-report-qa-name">${escapeHtml(tr.name)}${tr.command ? ` · ${escapeHtml(tr.command)}` : ""}</span>
-                                ${tr.details ? `<div class="h-report-sub">${escapeHtml(tr.details)}</div>` : ""}
-                              </div>`
-                            )
-                            .join("")}</div>
-                        </div>`
-                      : ""
-                  }
-                  ${
-                    edgeCasesChecked.length > 0
-                      ? `<div class="h-report-qa-group">
-                          <div class="h-report-qa-sub">${escapeHtml(`${edgeLbl} (${edgeCasesChecked.length})`)}</div>
-                          <div class="h-report-files">${edgeCasesChecked
-                            .map((ec) => `<span class="h-report-file">${escapeHtml(ec)}</span>`)
-                            .join("")}</div>
-                        </div>`
-                      : ""
-                  }
-                  ${
-                    defects.length > 0
-                      ? `<div class="h-report-qa-group">
-                          <div class="h-report-qa-sub">${escapeHtml(`${defectsLbl} (${defects.length})`)}</div>
-                          <div class="h-report-tasks">${defects
-                            .map((d) => {
-                              const isDismissed = dismissedIds.has(d.id);
-                              return `<div class="h-report-task h-report-qa-defect${isDismissed ? " is-dismissed" : ""}">
-                                <div class="h-report-task-head">
-                                  <span class="h-node-tag">${escapeHtml(d.id)}</span>
-                                  <span class="h-report-task-title">${escapeHtml(`[${d.severity}] ${d.area}`)}</span>
-                                  ${isDismissed ? `<span class="h-report-qa-flag is-muted">${escapeHtml(dismissedLbl)}</span>` : ""}
-                                </div>
-                                ${d.actual ? `<div class="h-report-err">${escapeHtml(d.actual)}</div>` : ""}
-                                ${d.expected ? `<div class="h-report-sub">${escapeHtml(`Expected: ${d.expected}`)}</div>` : ""}
-                                ${d.reproSteps ? `<div class="h-report-sub">${escapeHtml(`Repro: ${d.reproSteps}`)}</div>` : ""}
-                                ${d.suggestedFix ? `<div class="h-report-sub">${escapeHtml(`${fixLbl}: ${d.suggestedFix}`)}</div>` : ""}
-                              </div>`;
-                            })
-                            .join("")}</div>
-                        </div>`
-                      : ""
-                  }
-                </section>`;
+                </details>`;
               })()
             : ""
         }
         ${
           rep.rootCauseOrAnalysis || (rep.scopeGoals && rep.scopeGoals.length > 0)
-            ? `<details class="h-report-sec h-report-scope-details">
+            ? `<details class="h-report-sec h-report-sec-details h-report-scope-details">
                 <summary class="h-report-sec-title h-report-sec-summary">${escapeHtml(secScope)}</summary>
                 <div class="h-report-scope-body">
                   ${rep.rootCauseOrAnalysis ? `<div class="h-report-sub">${escapeHtml(rep.rootCauseOrAnalysis)}</div>` : ""}
                   ${
                     rep.scopeGoals && rep.scopeGoals.length > 0
-                      ? `<div class="h-report-notes">${rep.scopeGoals.map((g) => `<div class="h-report-sub">• ${escapeHtml(g)}</div>`).join("")}</div>`
+                      ? renderBulletListHtml(rep.scopeGoals)
                       : ""
                   }
                 </div>
@@ -896,7 +1125,7 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
           rep.issuesAndNotes.length > 0
             ? `<section class="h-report-sec">
                 <div class="h-report-sec-title">${escapeHtml(`${secNotes} (${rep.issuesAndNotes.length})`)}</div>
-                <div class="h-report-notes">${rep.issuesAndNotes.map((n) => `<div class="h-report-note">• ${escapeHtml(n)}</div>`).join("")}</div>
+                <div class="h-report-notes">${rep.issuesAndNotes.map(renderReportNoteHtml).join("")}</div>
               </section>`
             : ""
         }

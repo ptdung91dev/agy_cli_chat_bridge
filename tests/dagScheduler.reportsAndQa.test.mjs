@@ -2000,4 +2000,252 @@ describe("DagScheduler reports, watchdog, requeue & QA tester", () => {
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  it("provides pure report helpers, dedupes executiveSummary, localizes report.md, strips long dashes, and guides acceptor/worker prompts", async () => {
+    const {
+      buildRunFinalReport,
+      dedupeExecutiveSummary,
+      extractConciseSummary,
+      formatOutcomeLabel,
+      formatRunReportMarkdown,
+      splitReportSummary,
+    } = await loadBundledModule("src/shared/runReport.ts");
+    const { DagScheduler } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+
+    // 1) formatOutcomeLabel across locales
+    assert.equal(formatOutcomeLabel("completed", "vi"), "Hoàn thành");
+    assert.equal(formatOutcomeLabel("completed", "ja"), "完了");
+    assert.equal(formatOutcomeLabel("completed", "en"), "Completed");
+    assert.equal(formatOutcomeLabel("failed", "vi"), "Thất bại");
+    assert.equal(formatOutcomeLabel("stopped", "vi"), "Đã dừng");
+    assert.equal(formatOutcomeLabel("waiting_user", "vi"), "Đang chờ phản hồi");
+    assert.equal(formatOutcomeLabel("paused", "ja"), "一時停止");
+
+    // 2) splitReportSummary on real-world dense text without breaking URLs or code spans
+    const tierSample =
+      "Nghiệm thu 3 tầng ĐẠT (PASS). Tầng 1: Toàn bộ 9/9 tiêu chí kiểm chứng đều đạt. Tầng 2: Chỉ 9 tệp được chỉnh sửa, không vi phạm ranh giới. Tầng 3: Diff thực tế khớp thiết kế (xem https://example.com/a?b=(2) và `fn(1, 2)`). Lưu ý theo R5: cần kiểm tra lại hook script cũ.";
+    const tierSplit = splitReportSummary(tierSample);
+    assert.equal(tierSplit.lead, "Nghiệm thu 3 tầng ĐẠT (PASS).");
+    assert.equal(tierSplit.bullets.length, 4);
+    assert.match(tierSplit.bullets[0], /^Tầng 1:/);
+    assert.match(tierSplit.bullets[1], /^Tầng 2:/);
+    assert.match(tierSplit.bullets[2], /https:\/\/example\.com\/a\?b=\(2\)/);
+    assert.match(tierSplit.bullets[2], /`fn\(1, 2\)`/);
+    assert.match(tierSplit.bullets[3], /^Lưu ý theo R5:/);
+
+    const numSample =
+      "Đã hoàn thành T1-qa-core: (1) Sửa hàm kiểm tra QA theo bảng chân trị. (2) Bổ sung kiểm thử lại delta khi dữ liệu cũ (xem https://example.com/docs?step=(2)). (3) Chạy `verify(1, 2)` thành công.";
+    const numSplit = splitReportSummary(numSample);
+    assert.equal(numSplit.lead, "Đã hoàn thành T1-qa-core");
+    assert.equal(numSplit.bullets.length, 3);
+    assert.match(numSplit.bullets[1], /https:\/\/example\.com\/docs\?step=\(2\)/);
+    assert.match(numSplit.bullets[2], /`verify\(1, 2\)`/);
+
+    const dashBulletSample = "Kết quả chính:\n- Thêm bộ helper dùng chung\n- Dọn báo cáo report.md";
+    const dashSplit = splitReportSummary(dashBulletSample);
+    assert.equal(dashSplit.lead, "Kết quả chính:");
+    assert.deepEqual(dashSplit.bullets, [
+      "Thêm bộ helper dùng chung",
+      "Dọn báo cáo report.md",
+    ]);
+
+    // 3) extractConciseSummary preserves URLs and code spans while trimming length
+    const longText =
+      "Hoàn thành cải tiến giao diện báo cáo tổng kết giúp người dùng đọc nhanh hơn. " +
+      "Chi tiết bổ sung rất dài tại https://example.com/reports/summary-details-page " +
+      "kèm theo rất nhiều ghi chú kỹ thuật lặp lại về `buildRunFinalReport` và các biến trung gian khác.";
+    const concise = extractConciseSummary(longText, 120);
+    assert.ok(concise.length <= 120, `Expected <= 120 chars, got ${concise.length}: ${concise}`);
+    assert.match(concise, /Hoàn thành cải tiến giao diện báo cáo/);
+
+    // 4) dedupeExecutiveSummary cleans legacy & fresh payloads while preserving root cause
+    const t1Summary = "Đã hoàn thành T1-qa-core: (1) Export helper mới (2) Sửa logic hội tụ (3) Cập nhật unit test đầy đủ.";
+    const t2Summary = "Đã hoàn thành T2-guard-ui: (1) Bảo vệ guard script trong self-repo (2) Chạy typecheck thành công.";
+    const legacyExec = `Báo cáo nghiệm thu đạt toàn bộ tiêu chí chính.\n\n${t1Summary}\n\n${t2Summary}`;
+    const deduped = dedupeExecutiveSummary(
+      legacyExec,
+      [
+        { taskId: "T1-qa-core", title: "T1", status: "completed", summary: t1Summary },
+        { taskId: "T2-guard-ui", title: "T2", status: "completed", summary: t2Summary },
+      ],
+      "completed"
+    );
+    assert.equal(deduped, "Báo cáo nghiệm thu đạt toàn bộ tiêu chí chính.");
+
+    const failedExec = `Nguyên nhân / Lỗi dừng: T1 gặp lỗi ENOENT package.json\n\n${t1Summary}`;
+    const dedupedFail = dedupeExecutiveSummary(
+      failedExec,
+      [{ taskId: "T1-qa-core", title: "T1", status: "completed", summary: t1Summary }],
+      "failed"
+    );
+    assert.match(dedupedFail, /Nguyên nhân \/ Lỗi dừng: T1 gặp lỗi ENOENT package\.json/);
+    assert.doesNotMatch(dedupedFail, /Đã hoàn thành T1-qa-core/);
+
+    // 5) buildRunFinalReport avoids repeating task summaries when acceptanceSummary exists
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-report-core-"));
+    try {
+      const st = makeBaseRunState(ws, "run-clean-rep");
+      st.stage = "COMPLETED";
+      st.originalRequest = "Cải tiến báo cáo cuối — dễ đọc hơn";
+      st.acceptanceSummary =
+        "Báo cáo cuối đã gọn và dễ đọc hơn — không còn lặp lại. Tầng 1: 9/9 kiểm tra đạt. Tầng 2: Chỉ sửa đúng 2 file liên quan. Tầng 3: Không còn dấu gạch dài (1–3).";
+      st.acceptanceIntentCheck = "Đáp ứng đúng yêu cầu gốc — trình bày rõ ràng hơn.";
+      st.triage = {
+        category: "multi_change",
+        strategy: "standard_flow",
+        tier: "medium",
+        shouldModifySourceCode: true,
+        riskSignals: [],
+        reason: "Cải tiến nhiều tầng",
+        source: "ai",
+      };
+      st.spec = {
+        runId: st.runId,
+        version: 1,
+        originalRequest: st.originalRequest,
+        interpretation: "Thiết kế lại tầng dữ liệu báo cáo và giao diện hiển thị cho dễ quét hơn.",
+        goals: ["Gọn gàng", "Không lặp nội dung"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+      };
+      st.tasks = [
+        {
+          task: {
+            id: "T1-qa-core",
+            title: "Cập nhật lõi báo cáo",
+            role: "worker",
+            requirementIds: ["R1"],
+            dependsOn: [],
+            ownedPaths: ["src/shared/runReport.ts"],
+            forbiddenPaths: [],
+            brief: "b",
+          },
+          waveIndex: 0,
+          status: "completed",
+          attempts: 1,
+          summary: t1Summary,
+          changedFiles: ["src/shared/runReport.ts"],
+          tokensUsed: 200,
+        },
+      ];
+      st.touchedFiles = ["src/shared/runReport.ts"];
+
+      const repWithAcc = buildRunFinalReport(st, "vi");
+      assert.equal(repWithAcc.executiveSummary, st.acceptanceSummary);
+      assert.doesNotMatch(repWithAcc.executiveSummary || "", /Đã hoàn thành T1-qa-core/);
+      assert.equal(repWithAcc.workDone[0].summary, t1Summary);
+      assert.deepEqual(repWithAcc.scopeGoals, ["Gọn gàng", "Không lặp nội dung"]);
+      assert.ok(repWithAcc.triageLabel);
+
+      // Missing acceptanceSummary produces concise fallback instead of raw full task dump
+      const stNoAcc = { ...st, acceptanceSummary: undefined };
+      const repNoAcc = buildRunFinalReport(stNoAcc, "vi");
+      assert.ok(repNoAcc.executiveSummary);
+      assert.doesNotMatch(repNoAcc.executiveSummary || "", /Export helper mới \(2\)/);
+      assert.match(repNoAcc.executiveSummary || "", /Thiết kế lại tầng dữ liệu báo cáo/);
+
+      // formatRunReportMarkdown: no COMPLETED (COMPLETED), localized Intent check, bulleted conclusion, zero long dashes
+      const mdVi = formatRunReportMarkdown(st, repWithAcc, "vi");
+      assert.match(mdVi, /\*\*Trạng thái\*\*: Hoàn thành\r?\n/);
+      assert.doesNotMatch(mdVi, /COMPLETED \(COMPLETED\)/);
+      assert.match(mdVi, /\*\*Đối chiếu yêu cầu gốc\*\*:/);
+      assert.doesNotMatch(mdVi, /\*\*Intent check\*\*:/);
+      assert.match(mdVi, /- Tầng 1: 9\/9 kiểm tra đạt\./);
+      assert.match(mdVi, /- Tầng 2: Chỉ sửa đúng 2 file liên quan\./);
+      assert.match(mdVi, /- Tầng 3: Không còn dấu gạch dài \(1-3\)\./);
+      assert.doesNotMatch(mdVi, /[—―–]/);
+
+      const mdJa = formatRunReportMarkdown(st, repWithAcc, "ja");
+      assert.match(mdJa, /\*\*結果\*\*: 完了\r?\n/);
+      assert.match(mdJa, /\*\*元の依頼との整合性\*\*:/);
+      assert.doesNotMatch(mdJa, /[—―–]/);
+
+      // Non-redundant stage code is kept for PAUSED_QUOTA
+      const stQuota = { ...st, stage: "PAUSED_QUOTA" };
+      const repQuota = buildRunFinalReport(stQuota, "vi");
+      const mdQuota = formatRunReportMarkdown(stQuota, repQuota, "vi");
+      assert.match(mdQuota, /\*\*Trạng thái\*\*: Tạm dừng \(PAUSED_QUOTA\)/);
+
+      // 6) Verify Final Acceptor and Worker prompts include concise user-facing guidance
+      const sched = new DagScheduler({
+        workspaceRoot: ws,
+        callbacks: {
+          getLocale: () => "vi",
+          getReplyLanguageSettings: () => ({ mode: "vi", custom: "" }),
+        },
+      });
+      fs.mkdirSync(sched.getRunDir(st.runId), { recursive: true });
+      const prompts = [];
+      sched.runner.run = async (opts) => {
+        prompts.push({ taskId: opts.taskId, prompt: opts.prompt });
+        if (opts.taskId === "final-acceptor") {
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: {
+              verdict: "PASS",
+              summary: "Đã hoàn thành.",
+              intentCheck: "Đúng yêu cầu.",
+              failedCriteria: [],
+            },
+          };
+        }
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          report: {
+            status: "DONE",
+            summary: "Đã cập nhật.",
+            changedFiles: [],
+            checksRun: [],
+            risks: [],
+          },
+        };
+      };
+      const stPrompt = makeBaseRunState(ws, "run-clean-rep");
+      stPrompt.stage = "G5_EXECUTE";
+      stPrompt.spec = st.spec;
+      stPrompt.touchedFiles = ["src/shared/runReport.ts"];
+      stPrompt.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      await sched.runFinalAcceptanceStage(stPrompt, "reviewer-m");
+      const accPrompt = prompts.find((p) => p.taskId === "final-acceptor")?.prompt || "";
+      assert.match(accPrompt, /1 concise conclusion sentence/);
+      assert.match(accPrompt, /Do NOT dump raw AC ID lists/);
+      assert.match(accPrompt, /NEVER use long dashes/);
+
+      const wt = {
+        task: {
+          id: "T-prompt",
+          title: "Prompt check",
+          role: "worker",
+          requirementIds: ["R1"],
+          dependsOn: [],
+          ownedPaths: ["src/shared/runReport.ts"],
+          forbiddenPaths: [],
+          brief: "check prompt",
+        },
+        waveIndex: 0,
+        status: "pending",
+        attempts: 0,
+        changedFiles: [],
+        tokensUsed: 0,
+      };
+      await sched.executeSingleTask(stPrompt, wt, ["src/shared/runReport.ts"], "worker-m", false);
+      const workerPrompt = prompts.find((p) => p.taskId === "T-prompt")?.prompt || "";
+      assert.match(workerPrompt, /1-3 short plain sentences/);
+      assert.match(workerPrompt, /Do NOT dump long numbered changelogs/);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
 });

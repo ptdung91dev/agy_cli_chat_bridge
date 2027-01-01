@@ -760,4 +760,175 @@ describe("Harness inline chat integration & live events (ui)", () => {
     assert.doesNotMatch(richHtml, /style="/);
     assert.doesNotMatch(richHtml, /[—―–]/);
   });
+
+  it("renders redesigned report tab with KPI strip, legacy dedupe, safe markdown excerpt, smart collapse, short paths, and note tags", async () => {
+    const { buildReportViewHtml } = await loadBundledModule("webview/harness/templates.ts");
+
+    const t1Summary =
+      "Đã hoàn thành T1-qa-core: (1) Export hasUnresolvedQaFailure trong verifyAndReviewStages.ts theo đúng bảng chân trị (a)-(d). (2) Sửa nhánh hội tụ runReviewStage gọi trực tiếp runQaTesterStage khi stale=true. (3) Tách qaRoundsCompleted khỏi bộ đếm vòng qua resolveNextQaRoundAndId để không đè node cũ.";
+    const t2Summary =
+      "Đã hoàn thành toàn bộ yêu cầu T2-guard-ui: (1) Sửa ensureHarnessHookInstalled trong src/orchestrator/hookManager.ts để không ghi đè guard script mới. (2) Bổ sung 3 unit test hành vi trong tests/hookManager.test.mjs.";
+    const longAudit =
+      "Nghiệm thu 3 tầng ĐẠT (PASS). Tầng 1: Toàn bộ 9/9 tiêu chí kiểm chứng máy trong spec.json đều đạt exit code 0 (unit tests dagScheduler 7/7, harnessInline 8/8, hookManager 6/6). Tầng 2: Chỉ 9 tệp nằm đúng trong changeLocations đã duyệt được chỉnh sửa; 0 vi phạm ranh giới hay luật an toàn. Tầng 3: Kiểm tra diff thực tế xác nhận bảng chân trị hasUnresolvedQaFailure, cơ chế gọi trực tiếp delta re-test khi stale, reset stagnation khi có thay đổi file, chặn G8 fast-pass khi QA còn rủi ro. Lưu ý theo R5: tệp .agents/scripts/agy-harness-guard.js trong working tree đang bị ghi đè lùi so với HEAD.";
+    const longRequest =
+      "Kiểm tra lại harness, nghiên cứu cli có vai trò tester tôi vừa thêm trong commit mới nhất. Từ đó đánh giá xem có sai, lỗi gì không. Sửa nếu cần và đảm bảo toàn bộ test cùng báo cáo cuối dễ đọc hơn trên sidebar hẹp.";
+
+    const legacyDenseRun = {
+      runId: "run-1798822150277-test",
+      workspaceRoot: "/ws",
+      originalRequest: longRequest,
+      attachments: [
+        {
+          kind: "image",
+          name: "01-image.png",
+          path: ".agy-run/run-1798822150277-test/attachments/01-image.png",
+          mimeType: "image/png",
+          previewDataUrl: "data:image/png;base64,BBBB",
+        },
+      ],
+      flowTier: "large",
+      stage: "COMPLETED",
+      milestones: [],
+      tasks: [],
+      agents: [],
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      specRound: 1,
+      evidence: [
+        { acId: "R1-AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+        { acId: "R2-AC1", requirementId: "R2", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ],
+      escalations: [],
+      touchedFiles: ["src/orchestrator/scheduler/verifyAndReviewStages.ts", "src/shared/runReport.ts"],
+      usage: { inputTokens: 1000, outputTokens: 200, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 1200 },
+      createdAt: "2027-01-01T16:49:10Z",
+      updatedAt: "2027-01-01T17:01:43Z",
+      finalReport: {
+        generatedAt: "2027-01-01T17:01:43Z",
+        outcome: "completed",
+        headline: "Hoàn thành 2/2 việc · 2 file thay đổi · Kiểm thử 2/2",
+        triageLabel: "Điều tra nguyên nhân lỗi (Luồng chuẩn)",
+        executiveSummary: `${longAudit}\n\n${t1Summary}\n\n${t2Summary}`,
+        rootCauseOrAnalysis: "Phân tích gốc của run cũ",
+        scopeGoals: ["Mục tiêu 1", "Mục tiêu 2"],
+        acceptanceSummary: longAudit,
+        intentCheck: "Khớp hoàn toàn yêu cầu gốc",
+        deliverableExcerpt: {
+          file: "docs/summary/audit-result.md",
+          preview: "## Tổng quan\n- Mục **quan trọng**\n- Link [xấu](javascript:alert(1))\n<script>alert(1)</script>\n```js\nconst ok = true;\n```",
+        },
+        workDone: [
+          {
+            taskId: "T1-qa-core",
+            title: "Sửa lõi QA",
+            role: "worker",
+            status: "completed",
+            summary: t1Summary,
+            changedFiles: ["src/orchestrator/scheduler/verifyAndReviewStages.ts"],
+          },
+          {
+            taskId: "T2-guard-ui",
+            title: "Chống downgrade guard",
+            role: "worker",
+            status: "completed",
+            summary: t2Summary,
+            changedFiles: ["src/orchestrator/hookManager.ts"],
+          },
+        ],
+        changedFiles: ["src/orchestrator/scheduler/verifyAndReviewStages.ts", "src/shared/runReport.ts"],
+        verification: { total: 2, passed: 2, failed: 0, failedItems: [] },
+        issuesAndNotes: ["[T1-qa-core] Ghi chú ngắn gọn", "Ghi chú không có tag"],
+        markdownPath: "report.md",
+      },
+    };
+
+    const html = buildReportViewHtml(legacyDenseRun, "vi", false);
+
+    // 1) KPI strip renders tasks, files, checks, and omits QA when qaReport is absent
+    assert.match(html, /class="h-report-kpi-grid"/);
+    assert.match(html, />Công việc<[\s\S]*?>2\/2</);
+    assert.match(html, />File thay đổi<[\s\S]*?>2</);
+    assert.match(html, />Kiểm tra máy<[\s\S]*?>2\/2</);
+    assert.doesNotMatch(html, />QA<\/span>/);
+
+    // 2) Callout deduplicates verbatim task summaries from executiveSummary and formats bullets + details
+    const calloutChunk = html.match(/<div class="h-report-callout[\s\S]*?<!--?[\s\S]*?|<div class="h-report-callout[\s\S]*?<\/div>\s*<section class="h-report-sec">/)?.[0] || "";
+    assert.ok(calloutChunk.length > 0);
+    assert.doesNotMatch(calloutChunk, /Export hasUnresolvedQaFailure/);
+    assert.doesNotMatch(calloutChunk, /ensureHarnessHookInstalled/);
+    assert.match(calloutChunk, /class="h-report-bullet-list"/);
+    assert.match(calloutChunk, /<details class="h-report-more">/);
+    assert.doesNotMatch(calloutChunk, /<details class="h-report-more" open/);
+    assert.match(calloutChunk, /Đối chiếu yêu cầu gốc/);
+
+    // 3) Request sits below callout, collapses when > 160 chars, and keeps attachments visible outside details
+    const calloutPos = html.indexOf('class="h-report-callout');
+    const reqPos = html.indexOf("Yêu cầu gốc &amp; Đính kèm");
+    assert.ok(calloutPos > 0 && reqPos > calloutPos);
+    const reqDetailsMatch = html.match(/<details class="h-report-sec-details">[\s\S]*?Yêu cầu gốc &amp; Đính kèm[\s\S]*?<\/details>([\s\S]*?)<\/section>/);
+    assert.ok(reqDetailsMatch);
+    assert.match(reqDetailsMatch[1], /data-h-preview-img="data:image\/png;base64,BBBB"/);
+
+    // 4) Deliverable excerpt uses safe markdown rendering (XSS escaped, javascript: stripped)
+    assert.match(html, /class="h-report-excerpt"><h2>Tổng quan<\/h2>/);
+    assert.match(html, /<strong>quan trọng<\/strong>/);
+    assert.doesNotMatch(html, /<script>/);
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.doesNotMatch(html, /href="javascript:/i);
+    assert.match(html, /class="code-block"/);
+
+    // 5) Long task summary collapsed in details; long file path shortened while full path kept in title & data-h-open-ws-file
+    assert.match(html, /data-h-open-ws-file="src\/orchestrator\/scheduler\/verifyAndReviewStages\.ts"/);
+    assert.match(html, /title="src\/orchestrator\/scheduler\/verifyAndReviewStages\.ts"/);
+    assert.match(html, /\.\.\.\/scheduler\/verifyAndReviewStages\.ts/);
+
+    // 6) Machine checks collapsed when all pass
+    const verifyPassMatch = html.match(/<details class="h-report-sec h-report-sec-details"( open)?>\s*<summary[^>]*>\s*<span class="h-report-sec-title">Kiểm tra máy \(2\/2\)/);
+    assert.ok(verifyPassMatch);
+    assert.equal(verifyPassMatch[1], undefined);
+
+    // 7) Scope collapsed by default & [id] note rendered as compact tag
+    assert.match(html, /<details class="h-report-sec h-report-sec-details h-report-scope-details">/);
+    assert.match(html, /class="h-report-note-tag">T1-qa-core<\/span>/);
+
+    // 8) Zero inline styles & zero long dashes
+    assert.doesNotMatch(html, /style="/);
+    assert.doesNotMatch(html, /[—―–]/);
+
+    // 9) When any machine check fails or QA is stale/PASS/FAIL, verify auto-open rules and QA KPI cell
+    const failingRun = {
+      ...legacyDenseRun,
+      evidence: [
+        { acId: "R1-AC1", requirementId: "R1", how: "command", passed: false, exitCode: 1, outputSummary: "boom", checkedAt: "" },
+      ],
+      finalReport: {
+        ...legacyDenseRun.finalReport,
+        verification: { total: 1, passed: 0, failed: 1, failedItems: [{ acId: "R1-AC1", exitCode: 1, summary: "boom" }] },
+      },
+      qaReport: {
+        verdict: "PASS",
+        summary: "All tests passed",
+        testsRun: [{ name: "unit", command: "npm test", passed: true }],
+        defects: [],
+        edgeCasesChecked: [],
+        executedAt: "2027-01-01T17:00:00Z",
+      },
+    };
+    const failHtml = buildReportViewHtml(failingRun, "vi", false);
+    assert.match(failHtml, />QA<\/span>\s*<span class="h-report-kpi-val">PASS · 1\/1<\/span>/);
+    const verifyFailMatch = failHtml.match(/<details class="h-report-sec h-report-sec-details" open>\s*<summary[^>]*>\s*<span class="h-report-sec-title">Kiểm tra máy \(0\/1\)/);
+    assert.ok(verifyFailMatch);
+    const qaPassMatch = failHtml.match(/<details class="h-report-sec h-report-sec-details h-report-qa-sec"( open)?>/);
+    assert.ok(qaPassMatch);
+    assert.equal(qaPassMatch[1], undefined);
+
+    const staleQaHtml = buildReportViewHtml(
+      { ...failingRun, qaReport: { ...failingRun.qaReport, stale: true } },
+      "vi",
+      false
+    );
+    assert.match(staleQaHtml, /<details class="h-report-sec h-report-sec-details h-report-qa-sec" open>/);
+    assert.doesNotMatch(failHtml, /style="/);
+    assert.doesNotMatch(failHtml, /[—―–]/);
+  });
 });

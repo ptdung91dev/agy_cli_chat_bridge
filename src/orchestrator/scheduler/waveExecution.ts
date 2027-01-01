@@ -349,7 +349,7 @@ export async function executeSingleTask(
         task.role === "fix"
           ? "\nNOTE: If an old 'git status' check reports ONLY pre-existing dirty files NOT touched by this run, do NOT revert them and do NOT return BLOCKED solely because of them; the verifier ignores untouched pre-existing changes automatically."
           : ""
-      }\nIf a shell doneCheck fails due to quoting/PowerShell syntax, try at most 2 simple alternatives (e.g. Test-Path / read_file / npm test) and finish. Never loop retrying inline node -e commands.`,
+      }\nIf a shell doneCheck fails due to quoting/PowerShell syntax, try at most 2 simple alternatives (e.g. Test-Path / read_file / npm test) and finish. Never loop retrying inline node -e commands.\nFinal JSON 'summary': write 1-3 short plain sentences (or at most 3 concise '- ' bullets) focused on the user-visible change and any real caveat/risk. Do NOT dump long numbered changelogs '(1)...(2)...(5)...' or internal symbol lists.`,
     ].join("\n");
 
     const fixRoundMatch = task.role === "fix" ? task.id.match(/^fix-r(\d+)/) : null;
