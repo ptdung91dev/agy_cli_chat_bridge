@@ -3,21 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import * as esbuild from "esbuild";
-
-async function loadBundledModule(entryRelPath) {
-  const result = await esbuild.build({
-    entryPoints: [path.resolve(entryRelPath)],
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "node",
-    target: "node20",
-  });
-  const code = result.outputFiles[0].text;
-  const encoded = Buffer.from(code, "utf8").toString("base64");
-  return import(`data:text/javascript;base64,${encoded}`);
-}
+import { loadBundledModule } from "./helpers/loadBundledModule.mjs";
+import { readSourceBundle } from "./helpers/readSourceBundle.mjs";
 
 describe("Team AI run attachments", () => {
   it("materializeRunAttachments writes images and embedded files safely and preserves workspace refs", async () => {
@@ -170,15 +157,15 @@ describe("Team AI run attachments", () => {
   });
 
   it("Team AI tab keeps attachment tray and attach menu visible and forwards attachments on submit", () => {
-    const css = fs.readFileSync(path.resolve("webview/styles.css"), "utf8");
-    const mainTs = fs.readFileSync(path.resolve("webview/main.ts"), "utf8");
+    const css = readSourceBundle("webview/styles.css");
+    const mainTs = readSourceBundle("webview/main.ts", ["webview/modules"]);
 
     assert.doesNotMatch(css, /\.app-shell\.is-team-tab\s+#attachmentTray/);
     assert.doesNotMatch(css, /\.app-shell\.is-team-tab\s+\.attach-menu-wrap/);
     assert.doesNotMatch(mainTs, /querySelector<HTMLElement>\("\.attach-menu-wrap"\)\?\.classList\.toggle\("hidden",\s*isHarness\)/);
     assert.match(
       mainTs,
-      /type:\s*"orchestratorStartRun",\s*prompt:\s*trimmed,\s*images:\s*pendingImages,\s*tags:\s*pendingTags/
+      /type:\s*"orchestratorStartRun",\s*prompt:\s*trimmed,\s*images:\s*(?:state\.)?pendingImages,\s*tags:\s*(?:state\.)?pendingTags/
     );
     // Attachment validation errors must route through showActiveTabNotice so they remain visible in Team AI
     assert.match(mainTs, /function showActiveTabNotice\(/);

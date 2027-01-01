@@ -214,6 +214,21 @@ export function buildRunFinalReport(
       );
     }
   }
+  if (state.qaReport) {
+    const qaPassed = state.qaReport.testsRun.filter((t) => t.passed).length;
+    const qaBlocking = state.qaReport.defects.filter(
+      (d) => d.severity === "blocker" || d.severity === "major"
+    );
+    if (
+      state.qaReport.verdict === "FAIL" ||
+      qaBlocking.length > 0 ||
+      qaPassed < state.qaReport.testsRun.length
+    ) {
+      issuesAndNotes.push(
+        `[QA Tester: ${state.qaReport.verdict}] ${qaPassed}/${state.qaReport.testsRun.length} ${pickReportCopy(locale, "test(s) passed", "test đạt", "テスト合格")}${qaBlocking.length > 0 ? `, ${qaBlocking.length} ${pickReportCopy(locale, "blocking defect(s)", "lỗi nghiêm trọng", "重大な不具合")}` : ""}${state.qaReport.summary ? ` — ${state.qaReport.summary.slice(0, 200)}` : ""}`
+      );
+    }
+  }
   if (state.lastError?.trim() && outcome === "completed") {
     issuesAndNotes.push(
       `${pickReportCopy(locale, "Previous error (recovered)", "Lỗi trước đó (đã vượt qua)", "解消済みエラー")}: ${state.lastError.trim()}`
@@ -503,6 +518,17 @@ export function buildDebugLogMarkdown(
     lines.push("", "Verified false-positive ACs:");
     for (const [acId, fp] of Object.entries(state.verifiedFalsePositiveAcs)) {
       lines.push(`- [${acId}] target=\`${fp.targetFile}\`: ${fp.reason}`);
+    }
+  }
+  if (state.qaReport) {
+    const qaPassed = state.qaReport.testsRun.filter((t) => t.passed).length;
+    lines.push(
+      "",
+      `### QA Tester (${state.qaReport.verdict} · ${qaPassed}/${state.qaReport.testsRun.length} tests)`
+    );
+    if (state.qaReport.summary) lines.push(`- summary: ${state.qaReport.summary}`);
+    for (const d of state.qaReport.defects) {
+      lines.push(`- [${d.severity}] ${d.id} (${d.area}): ${d.actual} (expected: ${d.expected})`);
     }
   }
   lines.push("");

@@ -13,6 +13,7 @@ demo/
 
 # Antigravity runtime & local env
 .agy-run/
+.agents/skills/.history/
 .env
 .env.*
 !.env.example

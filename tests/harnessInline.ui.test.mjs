@@ -1,0 +1,511 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { loadBundledModule } from "./helpers/loadBundledModule.mjs";
+import { readSourceBundle } from "./helpers/readSourceBundle.mjs";
+
+describe("Harness inline chat integration & live events (ui)", () => {
+  it("chatViewProvider HTML has two independent tabs (Chat / Team AI) without composer mode toggle", () => {
+    const src = readSourceBundle("src/extension/chatViewProvider.ts", ["src/extension/chat"]);
+    assert.doesNotMatch(src, /id="harnessPanel"/);
+    assert.doesNotMatch(src, /id="btnHarness"/);
+    assert.doesNotMatch(src, /id="composerModeToggle"/);
+    assert.match(src, /id="tabChat"/);
+    assert.match(src, /id="tabTeam"/);
+    assert.match(src, /id="btnCheckpoints"/);
+    assert.match(src, /id="checkpointDockSlot"/);
+    assert.match(src, /id="harnessDockSlot"/);
+  });
+
+  it("harnessPanel starts with no node selected and toggles inspector open/closed on click", () => {
+    const src = readSourceBundle("webview/harnessPanel.ts", ["webview/harness"]);
+    assert.match(src, /let selectedNodeId:\s*string\s*\|\s*null\s*=\s*null;/);
+    assert.match(src, /function buildInspectorHtml[\s\S]*?if\s*\(!selectedNodeId\)\s*return\s*"";/);
+    assert.match(src, /selectedNodeId\s*=\s*selectedNodeId\s*===\s*id\s*\?\s*null\s*:\s*id;/);
+    assert.match(src, /selectedNodeId\s*!==\s*null\s*&&\s*selectedNodeId\s*!==\s*LEAD_NODE_ID/);
+  });
+
+  it("tracks recovered node error badges, inspector error details, and bounded auto-continue rules", async () => {
+    const hpSrc = readSourceBundle("webview/harnessPanel.ts", ["webview/harness"]);
+    assert.match(hpSrc, /h-node-err-badge/);
+    assert.match(hpSrc, /h-insp-errors/);
+    assert.match(hpSrc, /function getNodeErrorInfo/);
+
+    const { DagScheduler } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-recover-test-"));
+    try {
+      const sched = new DagScheduler({ workspaceRoot: root });
+      const state = {
+        runId: "run-recover-1",
+        workspaceRoot: root,
+        originalRequest: "test",
+        flowTier: "medium",
+        stage: "FAILED",
+        lastError: "fix-r2: Worker returned BLOCKED status",
+        autoContinueAttempts: 0,
+        agents: [
+          {
+            id: "verify",
+            role: "tester",
+            title: "Verify",
+            waveIndex: 80,
+            status: "failed",
+            dependsOn: [],
+            ownedPaths: ["read-only"],
+            tokens: 0,
+            tools: [],
+          },
+          {
+            id: "review-r1",
+            role: "code_reviewer",
+            title: "Review r1",
+            waveIndex: 100,
+            status: "completed",
+            dependsOn: [],
+            ownedPaths: ["read-only"],
+            tokens: 0,
+            tools: [],
+          },
+        ],
+        milestones: [],
+        tasks: [],
+        reviewRound: 1,
+        maxReviewRounds: 2,
+        specRound: 1,
+        evidence: [],
+        escalations: [],
+        touchedFiles: [],
+        usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      sched.recordAgentError(state, "verify", "[R4-A1] (exit=1): cms_shell.tsx");
+      sched.markPriorFailedNodesRecovered(state, 100);
+      assert.equal(state.agents[0].errorCount, 1);
+      assert.deepEqual(state.agents[0].errorDetails, ["[R4-A1] (exit=1): cms_shell.tsx"]);
+      assert.equal(state.agents[0].recovered, true);
+
+      // Re-failing the same node must clear recovered=false so UI shows it as failed again
+      sched.finishAgent(state, "verify", "failed", 0, "Still failing");
+      assert.equal(state.agents[0].recovered, false);
+      assert.equal(state.agents[0].errorCount, 2);
+      sched.markPriorFailedNodesRecovered(state, 100);
+      assert.equal(state.agents[0].recovered, true);
+
+      // Recoverable FAILED -> auto-continue allowed
+      assert.equal(sched.canAutoContinueState(state), true);
+
+      // Max 2 auto-continues reached -> stop
+      state.autoContinueAttempts = 2;
+      assert.equal(sched.canAutoContinueState(state), false);
+
+      // Scope/security violation -> NEVER auto-continue
+      state.autoContinueAttempts = 0;
+      state.lastError = "Task 'T1' modified out-of-scope file(s): .env";
+      assert.equal(sched.canAutoContinueState(state), false);
+
+      // WAITING_USER with max_rounds -> auto-continue allowed
+      state.stage = "WAITING_USER";
+      state.lastError = undefined;
+      state.escalations = [{ id: "esc-rev-1", runId: state.runId, kind: "max_rounds", title: "limit", message: "m", options: [], createdAt: new Date().toISOString(), resolved: false }];
+      assert.equal(sched.canAutoContinueState(state), true);
+
+      // WAITING_USER with rule_violation -> NEVER auto-continue
+      state.escalations = [{ id: "esc-rule-1", runId: state.runId, kind: "rule_violation", title: "rule", message: "m", options: [], createdAt: new Date().toISOString(), resolved: false }];
+      assert.equal(sched.canAutoContinueState(state), false);
+
+      // PAUSED_QUOTA / STOPPED -> NEVER auto-continue
+      state.stage = "PAUSED_QUOTA";
+      assert.equal(sched.canAutoContinueState(state), false);
+      state.stage = "STOPPED";
+      assert.equal(sched.canAutoContinueState(state), false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("uses unified single-row topbar and 2-layout searchable/date-filtered history in both Chat and Team AI", () => {
+    const provSrc = readSourceBundle("src/extension/chatViewProvider.ts", ["src/extension/chat"]);
+    const mainSrc = readSourceBundle("webview/main.ts", ["webview/modules"]);
+    const hpSrc = readSourceBundle("webview/harnessPanel.ts", ["webview/harness"]);
+    const svcSrc = readSourceBundle("src/orchestrator/orchestratorService.ts");
+
+    // Old history button & popover and duplicate h-ctrl-bar are removed
+    assert.doesNotMatch(provSrc, /id="btnHistory"/);
+    assert.doesNotMatch(provSrc, /id="historyPanel"/);
+    assert.doesNotMatch(hpSrc, /class="h-ctrl-bar"/);
+
+    // Unified topbar hosts back button + tab-scoped controls (single reload button with Team refresh in menu)
+    assert.match(provSrc, /id="btnBackToHistory"/);
+    assert.match(provSrc, /id="teamTopControls"/);
+    assert.match(provSrc, /id="btnTeamStop"/);
+    assert.doesNotMatch(provSrc, /id="btnTeamSkills"/);
+    assert.match(provSrc, /id="btnAutoBootstrapSkills"/);
+    assert.match(provSrc, /id="skillsNoticeBanner"/);
+    assert.match(mainSrc, /function showSkillsNotice\(/);
+    assert.doesNotMatch(provSrc, /id="btnTeamRefresh"/);
+    assert.match(provSrc, /id="btnMenuTeamRefresh"/);
+
+    // Chat outer history view has search, date filter, descending sort, and view button
+    assert.match(provSrc, /id="chatHistoryView"/);
+    assert.match(provSrc, /id="chatHistorySearch"/);
+    assert.match(provSrc, /id="chatHistoryDate"/);
+    assert.match(mainSrc, /chatViewMode:\s*"history"\s*\|\s*"detail";/);
+    assert.match(mainSrc, /chatViewMode:\s*"history",/);
+    assert.match(mainSrc, /toLocalDateKey\(s\.updatedAt\)/);
+
+    // Team AI outer history view supports search, date filter, descending sort, and 50 runs
+    assert.match(hpSrc, /data-h-hist-search/);
+    assert.match(hpSrc, /data-h-hist-date/);
+    assert.match(hpSrc, /toLocalDateKey\(r\.updatedAt\)/);
+    assert.match(svcSrc, /listRecentRuns\(50\)/);
+
+    // Fullview panels (Settings / Manual) must hide chat-history-view, Team AI #timeline, and banners
+    const cssSrc = readSourceBundle("webview/styles.css");
+    assert.match(cssSrc, /\.app-shell\.is-fullview\s*>\s*\.chat-history-view/);
+    assert.match(cssSrc, /\.app-shell\.is-fullview\s*>\s*#timeline/);
+    assert.match(cssSrc, /\.app-shell\.is-team-tab:not\(\.is-fullview\)\s+#timeline/);
+    assert.doesNotMatch(cssSrc, /\.app-shell\.is-team-tab\s+#timeline\s*\{/);
+
+    // Clicking outside node boxes/inspector in Team AI timeline closes the inspector
+    assert.match(hpSrc, /deps\.timeline\.addEventListener\("click"/);
+    assert.match(hpSrc, /\[data-h-node\], \.h-inspector/);
+    assert.match(hpSrc, /selectedNodeId = null;\s*render\(\);/);
+
+    // Fixed-height tabbed inspector (zero layout jump on tab switch; amber/red error tabs)
+    assert.match(hpSrc, /h-insp-tabbar/);
+    assert.match(hpSrc, /data-h-insp-tab/);
+    assert.match(hpSrc, /data-h-insp-collapse/);
+    assert.match(hpSrc, /data-h-close-insp/);
+    assert.match(cssSrc, /\.h-insp-tabbar\s+\.h-artifacts\s*\{[^}]*min-width:\s*0;/);
+    assert.match(cssSrc, /\.h-lead-col\s*\{[^}]*max-width:\s*140px;[^}]*min-width:\s*0;/);
+    assert.match(cssSrc, /\.h-node-box\.is-master\.is-square\s+\.h-node-cmd\.h-lead-cmd\s*\{[^}]*white-space:\s*normal;/);
+    assert.match(hpSrc, /node\.id\s*===\s*"triage"/);
+  });
+
+  it("getNodeErrorInfo deduplicates verify errors against failed tools, ignores summary text, and keeps recovered=false while G7_REVIEW still has failed evidence", async () => {
+    const { getNodeErrorInfo } = await loadBundledModule("webview/harnessPanel.ts");
+    const verifyNode = {
+      id: "verify",
+      role: "tester",
+      title: "Acceptance Checks",
+      waveIndex: 80,
+      status: "failed",
+      dependsOn: [],
+      ownedPaths: ["read-only"],
+      tokens: 0,
+      errorCount: 16,
+      errorDetails: [
+        "[R2-A1] (exit=1): MISSING_NAV_OR_VIEWS",
+        "[R3-A1] (exit=1): URL_SYNC_MISSING=",
+        "Đạt 16/24",
+      ],
+      tools: [
+        { key: "t1", name: "R3-A1", target: "$u = Get-Content ...", status: "error" },
+        { key: "t2", name: "R4-A2", target: "$t = Get-Content ...", status: "error" },
+      ],
+    };
+    const fakeRun = {
+      runId: "run-verify-dedup",
+      workspaceRoot: "c:/tmp/ws",
+      originalRequest: "test",
+      flowTier: "large",
+      stage: "G7_REVIEW",
+      agents: [
+        verifyNode,
+        {
+          id: "review-r1",
+          role: "code_reviewer",
+          title: "Review",
+          waveIndex: 100,
+          status: "running",
+          dependsOn: [],
+          ownedPaths: [],
+          tokens: 0,
+          tools: [],
+        },
+      ],
+      milestones: [],
+      tasks: [],
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      specRound: 1,
+      evidence: [
+        { acId: "R2-A1", requirementId: "R2", how: "command", passed: false, exitCode: 1, outputSummary: "MISSING_NAV_OR_VIEWS", checkedAt: "" },
+        { acId: "R3-A1", requirementId: "R3", how: "command", passed: false, exitCode: 1, outputSummary: "URL_SYNC_MISSING=", checkedAt: "" },
+      ],
+      escalations: [],
+      touchedFiles: [],
+      usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0 },
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    const duringReview = getNodeErrorInfo(fakeRun, verifyNode);
+    assert.equal(duringReview.errorCount, 2);
+    assert.equal(duringReview.errorDetails.length, 2);
+    assert.equal(duringReview.isRecovered, false);
+    assert.doesNotMatch(duringReview.errorDetails.join("\n"), /Đạt 16\/24|\$u = Get-Content/);
+
+    fakeRun.stage = "COMPLETED";
+    const afterComplete = getNodeErrorInfo(fakeRun, verifyNode);
+    assert.equal(afterComplete.isRecovered, true);
+
+    // Completed non-verify node with only a transient read_file miss shows 0 error badge
+    const acceptorNode = {
+      id: "final-acceptor",
+      role: "acceptor",
+      title: "Final Acceptor",
+      waveIndex: 900,
+      status: "completed",
+      dependsOn: [],
+      ownedPaths: ["read-only"],
+      tokens: 0,
+      tools: [{ key: "rf1", name: "read_file", target: ".agy-run/run-1/evidence/R2-AC1.txt", status: "error" }],
+    };
+    const acceptorInfo = getNodeErrorInfo(fakeRun, acceptorNode);
+    assert.equal(acceptorInfo.errorCount, 0);
+    assert.deepEqual(acceptorInfo.errorDetails, []);
+
+    // Non-read_file tool errors or failed nodes still report errors (regardless of tool order)
+    acceptorNode.tools.push({ key: "rc1", name: "run_command", target: "npm test", status: "error" });
+    assert.equal(getNodeErrorInfo(fakeRun, acceptorNode).errorCount, 1);
+
+    const reversedOrderNode = {
+      ...acceptorNode,
+      tools: [
+        { key: "rc1", name: "run_command", target: "npm test", status: "error" },
+        { key: "rf1", name: "read_file", target: ".agy-run/run-1/evidence/R2-AC1.txt", status: "error" },
+      ],
+    };
+    assert.equal(getNodeErrorInfo(fakeRun, reversedOrderNode).errorCount, 1);
+
+    const failedReaderNode = { ...acceptorNode, status: "failed", tools: [{ key: "rf2", name: "read_file", target: "missing.ts", status: "error" }] };
+    assert.equal(getNodeErrorInfo(fakeRun, failedReaderNode).errorCount, 1);
+
+    // Long verify outputSummary (>320 chars) is preserved up to 1200 chars for full copy/inspection
+    const longOut = "ERR_START " + "x".repeat(500) + " ERR_MID " + "y".repeat(200) + " ERR_END";
+    const longRun = {
+      ...fakeRun,
+      evidence: [{ acId: "AC-LONG", requirementId: "R1", how: "command", passed: false, exitCode: 1, outputSummary: longOut, checkedAt: "" }],
+    };
+    const longInfo = getNodeErrorInfo(longRun, { ...verifyNode, errorDetails: [] });
+    assert.equal(longInfo.errorCount, 1);
+    assert.ok(longInfo.errorDetails[0].includes("ERR_MID"));
+    assert.ok(longInfo.errorDetails[0].includes("ERR_END"));
+
+    // Inspector UI: single scroll container, copy button, resize handle, and error vs finding distinction
+    const hpSrc = readSourceBundle("webview/harnessPanel.ts", ["webview/harness"]);
+    const cssSrc = readSourceBundle("webview/styles.css");
+    const i18nSrc = readSourceBundle("src/shared/i18n.ts");
+    const schedSrc = readSourceBundle("src/orchestrator/dagScheduler.ts", ["src/orchestrator/scheduler"]);
+    assert.doesNotMatch(i18nSrc, /Phản biện/);
+    assert.doesNotMatch(schedSrc, /Phản biện/);
+    assert.match(hpSrc, /data-h-copy-errors/);
+    assert.match(hpSrc, /data-h-insp-resize/);
+    assert.match(hpSrc, /h-node-err-badge is-recovered/);
+    assert.match(hpSrc, /h-node-err-badge is-finding/);
+    assert.doesNotMatch(hpSrc, /style="height:/);
+    assert.match(cssSrc, /\.h-node-err-badge\.is-recovered/);
+    assert.match(cssSrc, /\.h-node-err-badge\.is-finding/);
+    assert.match(cssSrc, /\.h-insp-tab\.is-finding/);
+    assert.match(cssSrc, /\.h-insp-resizer/);
+    assert.match(cssSrc, /\.h-insp-copy-btn/);
+    const errListBlock = cssSrc.match(/\.h-insp-err-list\s*\{([^}]*)\}/)?.[1] || "";
+    assert.doesNotMatch(errListBlock, /overflow-y\s*:\s*auto/);
+    assert.doesNotMatch(errListBlock, /max-height\s*:/);
+    const ioValBlock = cssSrc.match(/\.h-io-val\s*\{([^}]*)\}/)?.[1] || "";
+    assert.doesNotMatch(ioValBlock, /-webkit-line-clamp/);
+
+    // Verify issueKind: review/check findings -> "finding", real CLI/tool/worker errors -> "error"
+    assert.equal(duringReview.issueKind, "finding");
+    assert.equal(getNodeErrorInfo(fakeRun, acceptorNode).issueKind, "error");
+    const reviewFindingNode = {
+      id: "review-r1",
+      role: "code_reviewer",
+      title: "Code Reviewer (r1)",
+      waveIndex: 100,
+      status: "completed",
+      dependsOn: [],
+      ownedPaths: ["a.ts"],
+      tokens: 100,
+      tools: [],
+      errorDetails: ["[major] a.ts: missing null guard"],
+      errorCount: 1,
+    };
+    assert.equal(getNodeErrorInfo(fakeRun, reviewFindingNode).issueKind, "finding");
+    const workerErrNode = { ...reviewFindingNode, id: "T1", role: "worker" };
+    assert.equal(getNodeErrorInfo(fakeRun, workerErrNode).issueKind, "error");
+
+    // Transient mid-run probe/argument tool errors are suppressed; terminal real tool errors include errorMessage
+    const transientToolsNode = {
+      id: "task-1",
+      role: "worker",
+      title: "Fix",
+      waveIndex: 1,
+      status: "failed",
+      dependsOn: [],
+      ownedPaths: ["a.cs"],
+      tokens: 100,
+      tools: [
+        { key: "1", name: "read_file", target: "Unit.cs", status: "error", errorMessage: "file does not exist" },
+        { key: "2", name: "read_file", target: "PhysicsKernel.cs", status: "error", errorMessage: "invalid line range: StartLine 401 is greater than EndLine 250" },
+        { key: "3", name: "run_command", target: "Select-String ...", status: "error", errorMessage: "invalid arguments: missing property 'WaitMsBeforeAsync'" },
+        { key: "4", name: "run_command", target: "dotnet build", status: "error", errorMessage: "exit code 1" },
+      ],
+      errorDetails: ["task-1: Worker 'task-1' exceeded inactivity watchdog (600s) while running run_command: dotnet run -- selftest."],
+      errorCount: 1,
+    };
+    const transientToolsRun = {
+      ...fakeRun,
+      activityLog: [
+        { ts: "2026-12-31T00:00:01Z", taskId: "task-1", kind: "error", status: "error", summary: "read_file: Unit.cs (file does not exist)" },
+        { ts: "2026-12-31T00:00:02Z", taskId: "task-1", kind: "error", status: "error", summary: "run_command: Select-String ... (invalid arguments: missing property 'WaitMsBeforeAsync')" },
+      ],
+    };
+    const transientInfo = getNodeErrorInfo(transientToolsRun, transientToolsNode);
+    assert.ok(transientInfo.errorDetails.some((d) => d.includes("dotnet build (exit code 1)")));
+    assert.ok(!transientInfo.errorDetails.some((d) => d.includes("Unit.cs")));
+    assert.ok(!transientInfo.errorDetails.some((d) => d.includes("PhysicsKernel.cs")));
+    assert.ok(!transientInfo.errorDetails.some((d) => d.includes("Select-String")));
+
+    // Errors in activityLog recorded before the current attempt's startedAt are ignored
+    const restartedNode = {
+      ...transientToolsNode,
+      status: "running",
+      startedAt: "2026-12-31T00:05:00Z",
+      tools: [],
+      errorDetails: [],
+      errorCount: 0,
+    };
+    const restartedRun = {
+      ...fakeRun,
+      activityLog: [
+        { ts: "2026-12-31T00:01:00Z", taskId: "task-1", kind: "error", status: "error", summary: "stale old attempt error" },
+      ],
+    };
+    const restartedInfo = getNodeErrorInfo(restartedRun, restartedNode);
+    assert.equal(restartedInfo.errorCount, 0);
+    assert.deepEqual(restartedInfo.errorDetails, []);
+
+    // qa-tester (role="tester", id!="verify") reads its own errorDetails (not run.evidence)
+    // and classifies QA defects as "finding" vs CLI crashes as "error"
+    const qaTesterNode = {
+      id: "qa-tester",
+      role: "tester",
+      title: "QA · Test Engineer",
+      waveIndex: 85,
+      status: "completed",
+      dependsOn: [],
+      ownedPaths: ["read-only"],
+      tokens: 30,
+      tools: [],
+      errorDetails: ["[major] src/app.ts: Throws TypeError (expected: Returns empty result)"],
+      errorCount: 1,
+    };
+    const qaInfo = getNodeErrorInfo(fakeRun, qaTesterNode);
+    assert.equal(qaInfo.issueKind, "finding");
+    assert.equal(qaInfo.errorCount, 1);
+    assert.ok(qaInfo.errorDetails[0].includes("Throws TypeError"));
+    assert.ok(!qaInfo.errorDetails.some((d) => d.includes("R2-A1")));
+
+    const qaCrashNode = { ...qaTesterNode, status: "failed" };
+    assert.equal(getNodeErrorInfo(fakeRun, qaCrashNode).issueKind, "error");
+  });
+
+  it("renders Team AI Report tab, completion banner, and legacy fallback report cleanly", async () => {
+    const {
+      buildRunAttachmentsHtml,
+      buildRunReportSummary,
+      formatInlineReportMarkdown,
+    } = await loadBundledModule("webview/harnessPanel.ts");
+    const cvpSrc = readSourceBundle("src/extension/chatViewProvider.ts", ["src/extension/chat"]);
+    const hpSrc = readSourceBundle("webview/harnessPanel.ts", ["webview/harness"]);
+    const osSrc = readSourceBundle("src/orchestrator/orchestratorService.ts");
+    const cssSrc = readSourceBundle("webview/styles.css");
+    assert.match(cvpSrc, /id="btnTeamSubReport"/);
+    assert.match(hpSrc, /data-h-open-report/);
+    assert.match(hpSrc, /data-h-copy-report/);
+    assert.match(hpSrc, /data-h-open-file="debug\.md"/);
+    assert.match(cvpSrc, /exportDebugLog/);
+    assert.match(hpSrc, /data-h-open-ws-file/);
+    assert.match(hpSrc, /data-h-preview-img/);
+    assert.match(osSrc, /hydrateRunAttachmentsForSnapshot/);
+    assert.match(cssSrc, /\.h-report-callout/);
+    assert.match(cssSrc, /\.h-report-excerpt/);
+    assert.match(cssSrc, /\.h-att-thumb-img/);
+
+    const legacyRun = {
+      runId: "run-legacy",
+      workspaceRoot: "/ws",
+      originalRequest: "Fix lag in 3D viewer",
+      flowTier: "medium",
+      stage: "COMPLETED",
+      milestones: [],
+      tasks: [
+        {
+          task: {
+            id: "T1",
+            title: "Optimize render loop",
+            role: "worker",
+            requirementIds: ["R1"],
+            dependsOn: [],
+            ownedPaths: ["a.tsx"],
+            forbiddenPaths: [],
+            brief: "b",
+          },
+          waveIndex: 0,
+          status: "completed",
+          attempts: 1,
+          changedFiles: ["a.tsx"],
+          tokensUsed: 100,
+        },
+      ],
+      agents: [{ id: "T1", role: "worker", title: "T1", waveIndex: 0, status: "completed", dependsOn: [], ownedPaths: ["a.tsx"], tokens: 100, tools: [], resultSummary: "Switched to rAF throttling" }],
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      specRound: 1,
+      evidence: [{ acId: "AC-1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" }],
+      escalations: [],
+      touchedFiles: ["a.tsx"],
+      usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+      createdAt: "2026-12-31T00:00:00Z",
+      updatedAt: "2026-12-31T00:01:00Z",
+    };
+
+    const rep = buildRunReportSummary(legacyRun, "vi");
+    assert.equal(rep.outcome, "completed");
+    assert.equal(rep.markdownPath, undefined);
+    assert.equal(rep.workDone[0].summary, "Switched to rAF throttling");
+    assert.equal(rep.verification.passed, 1);
+
+    const md = formatInlineReportMarkdown(legacyRun, "vi");
+    assert.match(md, /Báo cáo tổng hợp kết quả/);
+    assert.match(md, /Switched to rAF throttling/);
+    assert.match(md, /a\.tsx/);
+
+    const attHtml = buildRunAttachmentsHtml(
+      {
+        ...legacyRun,
+        attachments: [
+          {
+            kind: "image",
+            name: "01-image.png",
+            path: ".agy-run/run-legacy/attachments/01-image.png",
+            mimeType: "image/png",
+            previewDataUrl: "data:image/png;base64,AAAA",
+          },
+          { kind: "file", name: "notes.md", path: "notes.md" },
+        ],
+      },
+      "vi",
+      false
+    );
+    assert.match(attHtml, /data-h-preview-img="data:image\/png;base64,AAAA"/);
+    assert.match(attHtml, /<img class="h-att-thumb-img"/);
+    assert.match(attHtml, /data-h-open-ws-file="notes\.md"/);
+  });
+});

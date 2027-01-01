@@ -1,0 +1,794 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { loadBundledModule } from "./helpers/loadBundledModule.mjs";
+
+function makeBaseRunState(workspaceRoot, runId) {
+  const now = new Date().toISOString();
+  return {
+    runId,
+    workspaceRoot,
+    originalRequest: "test request",
+    flowTier: "medium",
+    stage: "WAITING_USER",
+    milestones: [],
+    tasks: [],
+    reviewRound: 2,
+    maxReviewRounds: 2,
+    specRound: 1,
+    evidence: [],
+    escalations: [],
+    touchedFiles: [],
+    usage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      thoughtTokens: 0,
+      totalTokens: 0,
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+describe("DagScheduler reports, watchdog, requeue & QA tester", () => {
+  it("preserves UTF-8 Vietnamese text in PowerShell runShellCheck, keeps verify summary out of errorDetails, and handles falsePositiveAcs in review", async () => {
+    const { DagScheduler, runShellCheck } = await loadBundledModule(
+      "src/orchestrator/dagScheduler.ts"
+    );
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-verify-utf8-"));
+    try {
+      // 1) UTF-8 Vietnamese matching without BOM on Windows PowerShell + exit code fidelity
+      const uiFile = path.join(ws, "ui_vi.tsx");
+      fs.writeFileSync(uiFile, "export const NAV = ['Thiết kế & Thử nghiệm', 'Mở So sánh', 'Reset tất cả'];\n", "utf8");
+      const viCmd = `$s = Get-Content -LiteralPath 'ui_vi.tsx' -Raw; if ($s -notmatch 'Thiết kế\\s*&\\s*Thử nghiệm' -or $s -notmatch 'Reset tất cả') { Write-Output 'MOJIBAKE_OR_MISSING'; exit 1 }; Write-Output 'VI_UTF8_OK'`;
+      const viRes = await runShellCheck(viCmd, ws, 20_000);
+      assert.equal(viRes.exitCode, 0, `Expected UTF-8 Vietnamese check pass, got: ${viRes.output}`);
+      assert.match(viRes.output, /VI_UTF8_OK/);
+
+      const failRes = await runShellCheck(`node -e "process.exit(2)"`, ws, 20_000);
+      assert.equal(failRes.exitCode, 2);
+
+      // 2) runAcceptanceChecks resets verify errors per round & never records summary ("1/2 passed") as an error
+      const sched = new DagScheduler({ workspaceRoot: ws });
+      const stVerify = makeBaseRunState(ws, "run-verify-clean");
+      fs.mkdirSync(sched.getRunDir(stVerify.runId), { recursive: true });
+      stVerify.spec = {
+        runId: stVerify.runId,
+        version: 1,
+        originalRequest: "test verify",
+        interpretation: "test verify",
+        goals: ["g"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [
+          {
+            id: "R1",
+            text: "r1",
+            priority: "must",
+            changeLocations: [{ path: "ui_vi.tsx", kind: "modify" }],
+            acceptance: [
+              { id: "R1-A1", how: "command", check: "Test-Path -LiteralPath 'ui_vi.tsx'", expect: "exists" },
+              { id: "R1-A2", how: "command", check: "Test-Path -LiteralPath 'missing_file.tsx'", expect: "exists" },
+            ],
+          },
+        ],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+      };
+      await sched.runAcceptanceChecks(stVerify);
+      const verifyNode = stVerify.agents.find((a) => a.id === "verify");
+      assert.equal(verifyNode.status, "failed");
+      assert.equal(verifyNode.errorDetails.length, 1);
+      assert.match(verifyNode.errorDetails[0], /^\[R1-A2\]/);
+      assert.doesNotMatch(verifyNode.errorDetails.join("\n"), /passed|Đạt|合格/);
+      assert.match(verifyNode.resultSummary, /1\/2/);
+
+      // Running verify again after fixing missing_file.tsx must clear prior verify errors cleanly
+      fs.writeFileSync(path.join(ws, "missing_file.tsx"), "export {};\n", "utf8");
+      await sched.runAcceptanceChecks(stVerify);
+      assert.equal(verifyNode.status, "completed");
+      assert.deepEqual(verifyNode.errorDetails, []);
+      assert.equal(verifyNode.errorCount, 0);
+
+      // 3) runReviewStage resolves verified falsePositiveAcs without spawning fix-r1
+      let fixCalled = false;
+      sched.runner.run = async (opts) => {
+        if (String(opts.taskId || "").startsWith("fix-")) fixCalled = true;
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 15 },
+          structuredOutput: {
+            findings: [],
+            falsePositiveAcs: [
+              {
+                acId: "R5-A1",
+                targetFile: "ui_vi.tsx",
+                reason: "Code imports shared constants cleanly instead of duplicating literals.",
+                verificationEvidence: "ui_vi.tsx exports NAV with all required labels.",
+              },
+            ],
+          },
+        };
+      };
+      const revState = makeBaseRunState(ws, "run-fp-review");
+      fs.mkdirSync(sched.getRunDir(revState.runId), { recursive: true });
+      revState.stage = "G7_REVIEW";
+      revState.reviewRound = 0;
+      revState.maxReviewRounds = 2;
+      revState.touchedFiles = ["ui_vi.tsx"];
+      revState.spec = stVerify.spec;
+      revState.evidence = [
+        { acId: "R5-A1", requirementId: "R1", how: "command", passed: false, exitCode: 1, outputSummary: "FACTOR_BAR_INCOMPLETE", checkedAt: new Date().toISOString() },
+      ];
+      const converged = await sched.runReviewStage(revState, "worker-m", "rev-m");
+      assert.equal(converged, true);
+      assert.equal(fixCalled, false);
+      assert.equal(revState.evidence[0].passed, true);
+      assert.match(revState.evidence[0].outputSummary, /VERIFIED_EQUIVALENT_BY_REVIEW/);
+
+      // 4) executeSingleTask preserves fix edits when exitCode=0 & BLOCKED cites spec.json false-positive,
+      //    while rolling back on real defects or when no files changed.
+      const fixFile = path.join(ws, "fix_target.ts");
+      fs.writeFileSync(fixFile, "export const v = 1;\n", "utf8");
+      const makeFixTask = (id) => ({
+        task: {
+          id,
+          title: "fix",
+          role: "fix",
+          requirementIds: ["R1"],
+          dependsOn: [],
+          ownedPaths: ["**"],
+          forbiddenPaths: [],
+          brief: "fix",
+        },
+        waveIndex: 1001,
+        status: "pending",
+        attempts: 0,
+        changedFiles: [],
+        tokensUsed: 0,
+      });
+
+      // 4a) spec.json / -Encoding UTF8 false-positive BLOCKED with real edit -> preserve & return true
+      const stKeep = makeBaseRunState(ws, "run-fix-preserve");
+      stKeep.stage = "G5_EXECUTE";
+      fs.mkdirSync(sched.getRunDir(stKeep.runId), { recursive: true });
+      const tKeep = makeFixTask("fix-r1");
+      stKeep.tasks = [tKeep];
+      sched.runner.run = async () => {
+        fs.writeFileSync(fixFile, "export const v = 2;\n", "utf8");
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          report: {
+            status: "BLOCKED",
+            summary: "Fixed both major issues; raw spec.json check fails due to missing -Encoding UTF8.",
+            changedFiles: ["fix_target.ts"],
+            checksRun: [],
+            risks: [],
+          },
+        };
+      };
+      const keptOk = await sched.executeSingleTask(stKeep, tKeep, ["**"], "worker-m", true);
+      assert.equal(keptOk, true);
+      assert.equal(tKeep.status, "completed");
+      assert.equal(fs.readFileSync(fixFile, "utf8"), "export const v = 2;\n");
+
+      // 4b) Real defect BLOCKED (no false-positive reason) -> rollback & return false
+      const stRollbackReal = makeBaseRunState(ws, "run-fix-rollback-real");
+      stRollbackReal.stage = "G5_EXECUTE";
+      fs.mkdirSync(sched.getRunDir(stRollbackReal.runId), { recursive: true });
+      const tReal = makeFixTask("fix-r1");
+      stRollbackReal.tasks = [tReal];
+      sched.runner.run = async () => {
+        fs.writeFileSync(fixFile, "export const v = 3;\n", "utf8");
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          report: {
+            status: "BLOCKED",
+            summary: "Cannot resolve circular dependency in module.",
+            changedFiles: ["fix_target.ts"],
+            checksRun: [],
+            risks: [],
+          },
+        };
+      };
+      const realOk = await sched.executeSingleTask(stRollbackReal, tReal, ["**"], "worker-m", true);
+      assert.equal(realOk, false);
+      assert.equal(fs.readFileSync(fixFile, "utf8"), "export const v = 2;\n");
+
+      // 4c) spec.json false-positive BLOCKED with NO actual changed files -> rollback & return false
+      const stRollbackEmpty = makeBaseRunState(ws, "run-fix-rollback-empty");
+      stRollbackEmpty.stage = "G5_EXECUTE";
+      fs.mkdirSync(sched.getRunDir(stRollbackEmpty.runId), { recursive: true });
+      const tEmpty = makeFixTask("fix-r1");
+      stRollbackEmpty.tasks = [tEmpty];
+      sched.runner.run = async () => ({
+        exitCode: 0,
+        timedOut: false,
+        quotaExceeded: false,
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+        report: {
+          status: "BLOCKED",
+          summary: "spec.json check fails due to missing -Encoding UTF8.",
+          changedFiles: [],
+          checksRun: [],
+          risks: [],
+        },
+      });
+      const emptyOk = await sched.executeSingleTask(stRollbackEmpty, tEmpty, ["**"], "worker-m", true);
+      assert.equal(emptyOk, false);
+
+      // 5) verifiedFalsePositiveAcs survives runAcceptanceChecks when targetFile wasn't touched,
+      //    and is re-evaluated (fails again) when targetFile IS in recentlyChangedFiles.
+      const stFpCache = makeBaseRunState(ws, "run-fp-cache");
+      fs.mkdirSync(sched.getRunDir(stFpCache.runId), { recursive: true });
+      stFpCache.stage = "G6_INTEGRATE";
+      stFpCache.spec = {
+        runId: stFpCache.runId,
+        version: 1,
+        originalRequest: "fp cache",
+        interpretation: "fp cache",
+        goals: ["g"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [
+          {
+            id: "R1",
+            text: "r1",
+            priority: "must",
+            changeLocations: [{ path: "ui_vi.tsx", kind: "modify" }],
+            acceptance: [
+              { id: "R5-AC1", how: "command", check: "Test-Path -LiteralPath 'still_missing.tsx'", expect: "exists" },
+            ],
+          },
+        ],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+      };
+      stFpCache.verifiedFalsePositiveAcs = {
+        "R5-AC1": {
+          targetFile: "ui_vi.tsx",
+          reason: "Regex escaping bug in AC",
+          verificationEvidence: "ui_vi.tsx exports NAV correctly.",
+        },
+      };
+      await sched.runAcceptanceChecks(stFpCache, ["unrelated.ts"]);
+      assert.equal(stFpCache.evidence[0].passed, true);
+      assert.match(stFpCache.evidence[0].outputSummary, /VERIFIED_EQUIVALENT_BY_REVIEW/);
+
+      await sched.runAcceptanceChecks(stFpCache, ["ui_vi.tsx"]);
+      assert.equal(stFpCache.evidence[0].passed, false);
+
+      // Once targetFile was modified and invalidated, subsequent unrelated fixes must NOT resurrect stale cache
+      await sched.runAcceptanceChecks(stFpCache, ["unrelated.ts"]);
+      assert.equal(stFpCache.evidence[0].passed, false);
+
+      // Content-hash invalidation: even without recentlyChangedFiles, modifying targetFile on disk invalidates cache
+      const origContent = fs.readFileSync(path.join(ws, "ui_vi.tsx"), "utf8");
+      const origHash = crypto.createHash("sha256").update(origContent).digest("hex");
+      stFpCache.verifiedFalsePositiveAcs = {
+        "R5-AC1": {
+          targetFile: "ui_vi.tsx",
+          targetHash: origHash,
+          reason: "Regex escaping bug in AC",
+          verificationEvidence: "ui_vi.tsx exports NAV correctly.",
+        },
+      };
+      await sched.runAcceptanceChecks(stFpCache);
+      assert.equal(stFpCache.evidence[0].passed, true);
+      fs.writeFileSync(path.join(ws, "ui_vi.tsx"), `${origContent}\n// edited`, "utf8");
+      await sched.runAcceptanceChecks(stFpCache);
+      assert.equal(stFpCache.evidence[0].passed, false);
+
+      // 6) In Turbo mode, blocking findings from spec-skeptic-r2 trigger one final delta-patch spec-r3 (skipping spec-skeptic-r3)
+      const turboCalls = [];
+      const schedSpecTurbo = new DagScheduler({
+        workspaceRoot: ws,
+        callbacks: {
+          isTurboMode: () => true,
+        },
+      });
+      const makeValidSpec = (version) => ({
+        runId: "run-spec-r3",
+        version,
+        originalRequest: "spec r3 test",
+        interpretation: "spec r3 test",
+        goals: ["g"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [
+          {
+            id: "R1",
+            text: "r1",
+            priority: "must",
+            changeLocations: [{ path: "ui_vi.tsx", kind: "modify" }],
+            acceptance: [
+              { id: "R1-A1", how: "command", check: "Test-Path -LiteralPath 'ui_vi.tsx'", expect: "exists" },
+            ],
+          },
+        ],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+        complexity: { tier: "medium", score: 5, reason: "multi-file", skipSpecReview: false, skipPlanner: false, skipFinalAcceptor: false },
+      });
+      schedSpecTurbo.runner.run = async (opts) => {
+        turboCalls.push(opts.taskId);
+        if (String(opts.taskId).startsWith("spec-r")) {
+          const roundNum = Number(String(opts.taskId).replace("spec-r", ""));
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            conversationId: `conv-spec-${roundNum}`,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: makeValidSpec(roundNum),
+          };
+        }
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          conversationId: "conv-skeptic",
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          structuredOutput: {
+            findings: [
+              {
+                id: "F1",
+                lens: "spec",
+                severity: "major",
+                file: "ui_vi.tsx",
+                evidence: "ui_vi.tsx:1 missing test",
+                message: "Fix AC",
+                fix: "Update AC",
+              },
+            ],
+          },
+        };
+      };
+      const stSpecR3 = makeBaseRunState(ws, "run-spec-r3");
+      stSpecR3.stage = "G1_SPEC";
+      fs.mkdirSync(schedSpecTurbo.getRunDir(stSpecR3.runId), { recursive: true });
+      const specOk = await schedSpecTurbo.runSpecStage(stSpecR3, "worker-m", "rev-m");
+      assert.equal(specOk, true);
+      assert.deepEqual(turboCalls, ["spec-r1", "spec-skeptic-r1", "spec-r2", "spec-skeptic-r2", "spec-r3"]);
+      assert.equal(stSpecR3.spec.version, 3);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("builds and persists final RunFinalReport and report.md for completed and failed runs", async () => {
+    const {
+      DagScheduler,
+      buildRunFinalReport,
+      formatRunReportMarkdown,
+    } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-final-report-"));
+    try {
+      const sched = new DagScheduler({
+        workspaceRoot: ws,
+        callbacks: {
+          getLocale: () => "vi",
+          getReplyLanguageSettings: () => ({ mode: "vi", custom: "" }),
+        },
+      });
+      assert.match(sched.languageRuleBlock(), /tiếng Việt có dấu Unicode đầy đủ/);
+      const stOk = makeBaseRunState(ws, "run-rep-ok");
+      stOk.stage = "COMPLETED";
+      stOk.originalRequest = "Toi uu 3D viewer";
+      stOk.triage = {
+        category: "feature_multi_file",
+        strategy: "standard_flow",
+        tier: "medium",
+        shouldModifySourceCode: true,
+        confidence: 0.9,
+        source: "ai",
+        riskSignals: [],
+        reason: "Cham nhieu file renderer",
+      };
+      stOk.spec = {
+        runId: stOk.runId,
+        version: 1,
+        originalRequest: stOk.originalRequest,
+        interpretation: "Chuyen box meshes sang InstancedMesh va toi uu shadow",
+        goals: ["Giam draw calls"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+      };
+      const aiDocRel = "AI/RESEARCH_PALLET.md";
+      fs.mkdirSync(path.join(ws, "AI"), { recursive: true });
+      fs.writeFileSync(path.join(ws, aiDocRel), "# Kết quả phân tích\n\n- Nguyên nhân chính do `Fragile=true`.\n", "utf8");
+      stOk.touchedFiles = ["CPacker/app/components/load_viewer_3d.tsx", aiDocRel];
+      stOk.acceptanceSummary = "Tat ca tieu chi hieu nang da dat";
+      stOk.acceptanceIntentCheck = "Dung yeu cau toi uu lag";
+      stOk.tasks = [
+        {
+          task: {
+            id: "T1",
+            title: "Convert to InstancedMesh",
+            role: "worker",
+            requirementIds: ["R1"],
+            dependsOn: [],
+            ownedPaths: ["CPacker/app/components/load_viewer_3d.tsx"],
+            forbiddenPaths: [],
+            brief: "b",
+          },
+          waveIndex: 0,
+          status: "completed",
+          attempts: 1,
+          summary: "Da thay 500 Mesh bang InstancedMesh",
+          risks: ["Can theo doi bo nho GPU tren mobile"],
+          changedFiles: ["CPacker/app/components/load_viewer_3d.tsx"],
+          tokensUsed: 1200,
+        },
+      ];
+      stOk.evidence = [
+        { acId: "AC-1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+
+      const repOk = buildRunFinalReport(stOk, "vi");
+      assert.equal(repOk.outcome, "completed");
+      assert.equal(repOk.changedFiles.length, 2);
+      assert.equal(repOk.verification.passed, 1);
+      assert.equal(repOk.workDone[0].summary, "Da thay 500 Mesh bang InstancedMesh");
+      assert.ok(repOk.rootCauseOrAnalysis.includes("InstancedMesh"));
+      assert.ok(repOk.triageLabel && !repOk.triageLabel.includes("standard_flow"));
+      assert.match(repOk.executiveSummary || "", /Tat ca tieu chi hieu nang da dat/);
+      assert.deepEqual(repOk.scopeGoals, ["Giam draw calls"]);
+      assert.ok(repOk.issuesAndNotes.some((n) => n.includes("GPU")));
+      assert.equal(repOk.markdownPath, undefined);
+
+      const mdOk = formatRunReportMarkdown(stOk, repOk, "vi");
+      assert.match(mdOk, /Báo cáo tổng hợp kết quả/);
+      assert.match(mdOk, /Da thay 500 Mesh bang InstancedMesh/);
+      assert.match(mdOk, /Tat ca tieu chi hieu nang da dat/);
+
+      sched.persistFinalReport(stOk);
+      const savedMdPath = path.join(sched.getRunDir(stOk.runId), "report.md");
+      assert.equal(fs.existsSync(savedMdPath), true);
+      assert.ok(stOk.finalReport);
+      assert.equal(stOk.finalReport.markdownPath, "report.md");
+      assert.equal(stOk.finalReport.deliverableExcerpt?.file, aiDocRel);
+      assert.match(stOk.finalReport.deliverableExcerpt?.preview || "", /Fragile=true/);
+      assert.match(fs.readFileSync(savedMdPath, "utf8"), /CPacker\/app\/components\/load_viewer_3d\.tsx/);
+      sched.reconcileStateForContinue(stOk);
+      assert.equal(stOk.finalReport, undefined);
+
+      // Failed run captures root cause in headline and executiveSummary
+      const stFail = makeBaseRunState(ws, "run-rep-fail");
+      stFail.stage = "FAILED";
+      stFail.lastError = "T1: ENOENT package.json";
+      const repFail = buildRunFinalReport(stFail, "vi");
+      assert.equal(repFail.outcome, "failed");
+      assert.match(repFail.headline, /ENOENT/);
+      assert.match(repFail.executiveSummary || "", /ENOENT/);
+
+      // Single-file debug.md export captures metadata, failed AC cmd, escalations, ledger, and excludes base64 images
+      const { buildDebugLogMarkdown } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+      stFail.attachments = [
+        {
+          kind: "image",
+          name: "shot.png",
+          path: ".agy-run/run-rep-fail/attachments/01-shot.png",
+          previewDataUrl: "data:image/png;base64,SUPER_SECRET_BASE64_BLOB",
+        },
+      ];
+      stFail.spec = {
+        ...stOk.spec,
+        runId: stFail.runId,
+        requirements: [
+          {
+            id: "R1",
+            text: "Build passes",
+            priority: "must",
+            changeLocations: [{ path: "a.ts", kind: "modify" }],
+            acceptance: [{ id: "AC-FAIL", how: "command", check: "npm run build", expect: "exit 0" }],
+          },
+        ],
+      };
+      stFail.evidence = [
+        { acId: "AC-FAIL", requirementId: "R1", how: "command", passed: false, exitCode: 1, outputSummary: "BUILD_ERR_TOKEN", checkedAt: "" },
+      ];
+      stFail.agents = [
+        {
+          id: "T1",
+          role: "worker",
+          title: "Fix",
+          waveIndex: 0,
+          status: "failed",
+          dependsOn: [],
+          ownedPaths: ["a.ts"],
+          tokens: 555,
+          tools: [{ key: "k1", name: "run_command", target: "npm run build", status: "error" }],
+          errorDetails: ["ENOENT package.json"],
+          errorCount: 1,
+        },
+      ];
+      stFail.escalations = [
+        {
+          id: "esc-1",
+          runId: stFail.runId,
+          taskId: "T1",
+          kind: "rule_violation",
+          title: "Blocked",
+          message: "Missing file",
+          options: ["Resume"],
+          createdAt: new Date().toISOString(),
+        },
+      ];
+      const failDir = sched.getRunDir(stFail.runId);
+      fs.mkdirSync(failDir, { recursive: true });
+      fs.writeFileSync(path.join(failDir, "ledger.md"), "- [2026-12-31] LEDGER_SAMPLE_LINE\n", "utf8");
+      fs.writeFileSync(sched.getStatePath(stFail.runId), JSON.stringify(stFail, null, 2), "utf8");
+
+      const exportedPath = sched.exportDebugLog(stFail.runId);
+      assert.ok(exportedPath && fs.existsSync(exportedPath));
+      const debugText = fs.readFileSync(exportedPath, "utf8");
+      assert.match(debugText, /## 1\. Environment & Run Metadata/);
+      assert.match(debugText, /\| T1 \| worker \| failed \|/);
+      assert.match(debugText, /npm run build/);
+      assert.match(debugText, /BUILD_ERR_TOKEN/);
+      assert.match(debugText, /esc-1/);
+      assert.match(debugText, /LEDGER_SAMPLE_LINE/);
+      assert.doesNotMatch(debugText, /SUPER_SECRET_BASE64_BLOB/);
+
+      const directMd = buildDebugLogMarkdown(stFail, { extensionVersion: "0.1.1", ledgerText: "L1" });
+      assert.match(directMd, /extensionVersion: `0\.1\.1`/);
+      assert.doesNotMatch(directMd, /SUPER_SECRET_BASE64_BLOB/);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("extends inactivity watchdog while run_command is active and names active tool on timeout", async () => {
+    const {
+      computeEffectiveInactivityTimeoutMs,
+      formatWatchdogTimeoutMessage,
+    } = await loadBundledModule("src/orchestrator/workerRunner.ts");
+
+    const baseMs = 180_000;
+    const activeToolMs = 600_000;
+    assert.equal(computeEffectiveInactivityTimeoutMs(baseMs, activeToolMs, new Map()), baseMs);
+
+    const readMap = new Map([["1", { name: "read_file", label: "a.ts" }]]);
+    assert.equal(computeEffectiveInactivityTimeoutMs(baseMs, activeToolMs, readMap), baseMs);
+
+    const cmdMap = new Map([
+      ["2", { name: "run_command", label: "dotnet run -- selftest" }],
+    ]);
+    assert.equal(computeEffectiveInactivityTimeoutMs(baseMs, activeToolMs, cmdMap), activeToolMs);
+    // Never shrinks below base inactivityMs even if activeToolMs is smaller
+    assert.equal(computeEffectiveInactivityTimeoutMs(baseMs, 60_000, cmdMap), baseMs);
+
+    assert.equal(
+      formatWatchdogTimeoutMessage("task-1", "inactivity", 180, new Map()),
+      "Worker 'task-1' exceeded inactivity watchdog (180s)."
+    );
+    assert.equal(
+      formatWatchdogTimeoutMessage("task-1", "inactivity", 600, cmdMap),
+      "Worker 'task-1' exceeded inactivity watchdog (600s) while running run_command: dotnet run -- selftest."
+    );
+    assert.equal(
+      formatWatchdogTimeoutMessage("task-1", "max_runtime", 900, readMap),
+      "Worker 'task-1' exceeded max runtime (900s) while running read_file: a.ts."
+    );
+  });
+
+  it("clears stale node errors on requeue and preserves tool error suffix in activityLog", async () => {
+    const { DagScheduler } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-requeue-err-"));
+    try {
+      const sched = new DagScheduler({ workspaceRoot: ws });
+      const st = makeBaseRunState(ws, "run-requeue-err");
+      st.stage = "FAILED";
+      st.tasks = [
+        {
+          task: {
+            id: "task-1",
+            title: "Fix",
+            role: "worker",
+            requirementIds: ["R1"],
+            dependsOn: [],
+            ownedPaths: ["a.cs"],
+            forbiddenPaths: [],
+            brief: "fix",
+          },
+          waveIndex: 0,
+          status: "failed",
+          attempts: 2,
+          lastError: "exceeded inactivity watchdog (180s)",
+          changedFiles: [],
+          tokensUsed: 100,
+        },
+      ];
+      st.agents = [
+        {
+          id: "task-1",
+          role: "worker",
+          title: "Fix",
+          waveIndex: 0,
+          status: "failed",
+          dependsOn: [],
+          ownedPaths: ["a.cs"],
+          tokens: 100,
+          tools: [],
+          errorCount: 2,
+          errorDetails: ["exceeded inactivity watchdog (180s)"],
+        },
+      ];
+      st.activityLog = [
+        { ts: "2026-12-31T09:00:00Z", taskId: "task-1", kind: "error", status: "error", summary: "old error" },
+        { ts: "2026-12-31T09:01:00Z", taskId: "task-2", kind: "tool", status: "done", summary: "keep other task" },
+      ];
+
+      // Preserve errorMessage suffix when summary is >160 chars
+      const handler = sched.createWorkerEventHandler(st, "task-1");
+      handler({
+        event: "step_update",
+        step_update: {
+          step_index: 99,
+          step_type: "tool",
+          tool_name: "run_command",
+          state: "ERROR",
+          tool_info: {
+            parameters: { CommandLine: "Select-String " + "x".repeat(160) },
+            error: { message: "invalid arguments: missing property WaitMsBeforeAsync" },
+          },
+        },
+      });
+      const errLog = st.activityLog.find((e) => e.taskId === "task-1" && e.summary.includes("Select-String"));
+      assert.ok(errLog && errLog.summary.includes("(invalid arguments: missing property WaitMsBeforeAsync)"));
+
+      // Requeue clears prior errorDetails/errorCount and task-1 error entries in activityLog
+      sched.reconcileStateForContinue(st);
+      assert.equal(st.agents[0].errorDetails, undefined);
+      assert.equal(st.agents[0].errorCount, undefined);
+      assert.equal(st.activityLog.some((e) => e.taskId === "task-1" && e.kind === "error"), false);
+      assert.equal(st.activityLog.some((e) => e.taskId === "task-2"), true);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("runs independent qa-tester sub-agent only for code changes and records qaReport in state and debug.md", async () => {
+    const {
+      DagScheduler,
+      shouldRunQaTester,
+      buildDebugLogMarkdown,
+    } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-qa-tester-"));
+    try {
+      const makeSpec = (runId) => ({
+        runId,
+        version: 1,
+        originalRequest: "Fix crash on empty input",
+        interpretation: "Add guard",
+        goals: ["Prevent crash on empty input"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [
+          {
+            id: "R1",
+            text: "Handle empty input safely",
+            priority: "must",
+            changeLocations: [{ path: "src/app.ts", kind: "modify" }],
+            acceptance: [{ id: "AC1", how: "command", check: "npm test", expect: "exit 0" }],
+          },
+        ],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+      });
+
+      const base = makeBaseRunState(ws, "run-qa-check");
+      base.spec = makeSpec(base.runId);
+      // Empty touchedFiles -> skip
+      assert.equal(shouldRunQaTester(base), false);
+
+      // Docs-only -> skip
+      base.touchedFiles = ["README.md", "AI/RESEARCH.txt"];
+      assert.equal(shouldRunQaTester(base), false);
+
+      // Read-only audit triage -> skip
+      base.touchedFiles = ["src/app.ts"];
+      base.triage = {
+        category: "qa_or_audit",
+        strategy: "light_flow",
+        tier: "small",
+        shouldModifySourceCode: false,
+        riskSignals: [],
+        reason: "read-only",
+        source: "ai",
+      };
+      assert.equal(shouldRunQaTester(base), false);
+
+      // docs_or_config / direct_execute -> skip
+      base.triage = { ...base.triage, category: "docs_or_config", shouldModifySourceCode: true, strategy: "standard_flow" };
+      assert.equal(shouldRunQaTester(base), false);
+      base.triage = { ...base.triage, category: "micro_fix", strategy: "direct_execute" };
+      assert.equal(shouldRunQaTester(base), false);
+
+      // Normal code change -> run QA tester
+      base.triage = { ...base.triage, category: "single_feature", strategy: "standard_flow", tier: "medium" };
+      assert.equal(shouldRunQaTester(base), true);
+
+      const sched = new DagScheduler({
+        workspaceRoot: ws,
+        callbacks: { getLocale: () => "vi" },
+      });
+      let calledOpts = null;
+      sched.runner.run = async (opts) => {
+        calledOpts = opts;
+        return {
+          report: null,
+          structuredOutput: {
+            verdict: "FAIL",
+            summary: "Phát hiện lỗi biên khi chuỗi chỉ có khoảng trắng",
+            testsRun: [
+              { name: "empty string", command: "node -e ...", passed: true, details: "ok" },
+              { name: "whitespace string", command: "node -e ...", passed: false, details: "threw TypeError" },
+            ],
+            defects: [
+              {
+                id: "QA-1",
+                severity: "major",
+                area: "src/app.ts",
+                reproSteps: "Pass '   '",
+                expected: "Returns empty result",
+                actual: "Throws TypeError",
+                suggestedFix: "Trim before parsing",
+              },
+            ],
+            edgeCasesChecked: ["empty string", "whitespace string"],
+          },
+          rawResponse: "",
+          exitCode: 0,
+          quotaExceeded: false,
+          timedOut: false,
+          usage: { inputTokens: 10, outputTokens: 20, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 30 },
+        };
+      };
+
+      const ok = await sched.runQaTesterStage(base, "worker-model");
+      assert.equal(ok, true);
+      assert.equal(calledOpts?.taskId, "qa-tester");
+      assert.ok(base.qaReport);
+      assert.equal(base.qaReport.verdict, "FAIL");
+      assert.equal(base.qaReport.testsRun.length, 2);
+      assert.equal(base.qaReport.defects.length, 1);
+
+      const qaNode = base.agents?.find((a) => a.id === "qa-tester");
+      assert.ok(qaNode);
+      assert.equal(qaNode.role, "tester");
+      assert.equal(qaNode.waveIndex, 85);
+      assert.equal(qaNode.status, "completed");
+      assert.equal(qaNode.errorCount, 1);
+      assert.match(qaNode.errorDetails?.[0] || "", /\[major\] src\/app\.ts: Throws TypeError/);
+
+      const dbg = buildDebugLogMarkdown(base);
+      assert.match(dbg, /### QA Tester \(FAIL · 1\/2 tests\)/);
+      assert.match(dbg, /QA-1 \(src\/app\.ts\): Throws TypeError/);
+      assert.match(sched.formatQaReportSummaryForPrompt(base.qaReport), /\[QA major\] QA-1/);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+});

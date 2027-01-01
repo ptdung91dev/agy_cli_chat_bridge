@@ -391,6 +391,32 @@ export interface RunFinalReport {
   markdownPath?: string;
 }
 
+export interface QaTestExecution {
+  name: string;
+  command?: string;
+  passed: boolean;
+  details: string;
+}
+
+export interface QaTestDefect {
+  id: string;
+  severity: "blocker" | "major" | "minor";
+  area: string;
+  reproSteps: string;
+  expected: string;
+  actual: string;
+  suggestedFix?: string;
+}
+
+export interface QaTestReport {
+  verdict: "PASS" | "FAIL";
+  summary: string;
+  testsRun: QaTestExecution[];
+  defects: QaTestDefect[];
+  edgeCasesChecked: string[];
+  executedAt: string;
+}
+
 export interface RunState {
   runId: string;
   workspaceRoot: string;
@@ -412,6 +438,7 @@ export interface RunState {
   maxReviewRounds: number;
   specRound: number;
   evidence: AcceptanceEvidence[];
+  qaReport?: QaTestReport;
   verifiedFalsePositiveAcs?: Record<
     string,
     { targetFile: string; targetHash?: string; reason: string; verificationEvidence: string }
