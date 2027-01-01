@@ -308,6 +308,7 @@ export interface HarnessToolEntry {
   target?: string;
   status: "active" | "done" | "error";
   durationSec?: number;
+  errorMessage?: string;
 }
 
 export interface HarnessAgentNode {
@@ -354,13 +355,19 @@ export interface RunAttachmentRef {
   path: string;
   mimeType?: string;
   note?: string;
+  /** Ephemeral in-memory data URL hydrated when sending snapshot to Webview (not persisted to state.json). */
+  previewDataUrl?: string;
 }
 
 export interface RunFinalReport {
   generatedAt: string;
   outcome: "completed" | "failed" | "stopped" | "waiting_user" | "paused";
   headline: string;
+  triageLabel?: string;
+  executiveSummary?: string;
+  deliverableExcerpt?: { file: string; preview: string };
   rootCauseOrAnalysis?: string;
+  scopeGoals?: string[];
   acceptanceSummary?: string;
   intentCheck?: string;
   workDone: Array<{

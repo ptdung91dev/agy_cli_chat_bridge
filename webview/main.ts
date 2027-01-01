@@ -733,6 +733,7 @@ const harnessPanel = createHarnessPanelController({
   emptyState,
   post,
   getLocale: () => getUiLocale(),
+  onOpenImage: (src) => openLightbox(src),
   onRunningChange: (running) => {
     if (composerExecMode === "harness") {
       btnSend.disabled = running;

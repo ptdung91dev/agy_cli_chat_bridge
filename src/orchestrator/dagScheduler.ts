@@ -45,9 +45,10 @@ import {
 } from "../shared/permissionPolicy.js";
 import { formatCompactTokens } from "../shared/chatFeatures.js";
 import type { UiLocale } from "../shared/i18n.js";
-import { buildRunFinalReport, formatRunReportMarkdown } from "../shared/runReport.js";
-export { buildRunFinalReport, formatRunReportMarkdown };
-import type { ContextTag, ImageAttachmentInput } from "../shared/types.js";
+import { buildDebugLogMarkdown, buildRunFinalReport, formatRunReportMarkdown } from "../shared/runReport.js";
+import { buildReplyLanguageInstruction } from "../services/replyLanguage.js";
+export { buildDebugLogMarkdown, buildRunFinalReport, formatRunReportMarkdown };
+import type { ContextTag, ImageAttachmentInput, ReplyLanguageMode } from "../shared/types.js";
 import type {
   AcceptanceEvidence,
   EscalationItem,
@@ -303,6 +304,7 @@ export interface DagSchedulerCallbacks {
   onRetrospective?: (state: RunState) => Promise<void>;
   getUserDirtyPaths?: () => Set<string>;
   getLocale?: () => UiLocale;
+  getReplyLanguageSettings?: () => { mode: ReplyLanguageMode; custom: string };
   getPermissionPolicy?: () => PermissionPolicy;
   isTurboMode?: () => boolean;
 }
@@ -1145,6 +1147,20 @@ export class DagScheduler {
     return `Active permission rules:\n${lines.join("\n")}`;
   }
 
+  private languageRuleBlock(): string {
+    const langCfg = this.options.callbacks?.getReplyLanguageSettings?.();
+    const mode: ReplyLanguageMode = langCfg?.mode ?? this.locale();
+    const custom = langCfg?.custom ?? "";
+    const base = buildReplyLanguageInstruction(mode, custom);
+    const jsonRule =
+      mode === "vi"
+        ? "Mọi nội dung dành cho người dùng và trường JSON (reason, interpretation, goals, title, brief, summary, risks, message, fix, intentCheck, failedCriteria, file báo cáo .md) BẮT BUỘC phải viết bằng tiếng Việt có dấu Unicode đầy đủ (TUYỆT ĐỐI không viết tiếng Việt không dấu; giữ nguyên định danh code, lệnh, đường dẫn)."
+        : mode === "ja"
+        ? "ユーザー向けの説明および JSON フィールド（reason, interpretation, goals, title, brief, summary, risks, message, fix, intentCheck, failedCriteria など）は必ず自然な日本語で記述してください（コード・識別子・コマンド・パスは原文のまま）。"
+        : "ALL user-facing prose and JSON fields (reason, interpretation, goals, title, brief, summary, risks, message, fix, intentCheck, failedCriteria) MUST strictly follow the configured Response Language above (keep code identifiers, commands, and file paths verbatim).";
+    return base ? `${base}\n${jsonRule}` : jsonRule;
+  }
+
   private craftsmanshipRulesBlock(): string {
     return [
       "Craftsmanship & Anti-AI-Slop rules (strict for UI & copy):",
@@ -1229,6 +1245,10 @@ export class DagScheduler {
         node.finishedAt = undefined;
         node.pid = undefined;
         node.recovered = false;
+        if (prevStatus !== "running") {
+          node.errorDetails = undefined;
+          node.errorCount = undefined;
+        }
         if (prevStatus !== "running" || !node.startedAt) {
           node.startedAt = new Date().toISOString();
         }
@@ -1438,6 +1458,7 @@ export class DagScheduler {
 
   private createWorkerEventHandler(state: RunState, taskId: string): (ev: Record<string, unknown>) => void {
     const lastLoggedStep = new Map<string, string>();
+    const handlerTag = Date.now().toString(36).slice(-5);
     return (ev: Record<string, unknown>) => {
       if (this.isStopped(state.runId)) return;
       const agent = state.agents?.find((a) => a.id === taskId);
@@ -1482,6 +1503,15 @@ export class DagScheduler {
             stepState === "ACTIVE" ? "active" : stepState === "DONE" ? "done" : stepState === "ERROR" ? "error" : null;
           if (!mappedStatus) return;
 
+          const errObj =
+            toolInfo.error && typeof toolInfo.error === "object"
+              ? (toolInfo.error as Record<string, unknown>)
+              : null;
+          const toolErrMsg =
+            mappedStatus === "error" && typeof errObj?.message === "string"
+              ? errObj.message.replace(/\s+/g, " ").trim().slice(0, 180)
+              : undefined;
+
           const durSec = typeof su.duration_seconds === "number" ? Math.round(su.duration_seconds * 10) / 10 : undefined;
 
           if (agent) {
@@ -1490,17 +1520,24 @@ export class DagScheduler {
               : mappedStatus === "done" && durSec !== undefined
               ? `${shortSummary} (${durSec}s)`
               : shortSummary;
-            const existing = agent.tools.find((t) => t.key === stepIdx);
+            const toolEntryKey = stepIdx ? `${handlerTag}:${stepIdx}` : `${handlerTag}:${toolName}-${agent.tools.length}`;
+            const existing = agent.tools.find(
+              (t) =>
+                t.key === toolEntryKey ||
+                (stepIdx && t.key === stepIdx && t.name === toolName && t.target === (targetLabel || undefined))
+            );
             if (existing) {
               existing.status = mappedStatus;
               if (durSec !== undefined) existing.durationSec = durSec;
+              if (toolErrMsg) existing.errorMessage = toolErrMsg;
             } else {
               agent.tools.push({
-                key: stepIdx || `${toolName}-${agent.tools.length}`,
+                key: toolEntryKey,
                 name: toolName,
                 target: targetLabel || undefined,
                 status: mappedStatus,
                 durationSec: durSec,
+                ...(toolErrMsg ? { errorMessage: toolErrMsg } : {}),
               });
               if (agent.tools.length > 20) {
                 agent.tools.splice(0, agent.tools.length - 20);
@@ -1510,9 +1547,23 @@ export class DagScheduler {
 
           const nowIso = new Date().toISOString();
           if (!state.activityLog) state.activityLog = [];
-          const formatted = durSec !== undefined && mappedStatus === "done" ? `${summary} (${durSec}s)` : summary;
+          const activePrefix = summary.slice(0, 180);
+          let formatted = summary;
+          if (durSec !== undefined && mappedStatus === "done") {
+            const suffix = ` (${durSec}s)`;
+            formatted =
+              summary.length + suffix.length <= 180
+                ? `${summary}${suffix}`
+                : `${summary.slice(0, Math.max(40, 180 - suffix.length))}${suffix}`;
+          } else if (mappedStatus === "error" && toolErrMsg) {
+            const suffix = ` (${toolErrMsg})`;
+            formatted =
+              summary.length + suffix.length <= 180
+                ? `${summary}${suffix}`
+                : `${summary.slice(0, Math.max(40, 180 - suffix.length))}${suffix}`;
+          }
           const matchIdx = mappedStatus !== "active"
-            ? state.activityLog.findIndex((e) => e.taskId === taskId && e.status === "active" && e.summary === summary)
+            ? state.activityLog.findIndex((e) => e.taskId === taskId && e.status === "active" && e.summary === activePrefix)
             : -1;
           if (matchIdx >= 0) {
             state.activityLog[matchIdx] = {
@@ -1793,10 +1844,18 @@ export class DagScheduler {
           ag.status = "pending";
           ag.pid = undefined;
           ag.finishedAt = undefined;
+          ag.errorDetails = undefined;
+          ag.errorCount = undefined;
+          ag.recovered = false;
           ag.currentActivity =
             t.task.dependsOn.length > 0
               ? undefined
               : this.escCopy("Queued to continue", "Chờ làm tiếp", "再開待ち");
+        }
+        if (Array.isArray(state.activityLog)) {
+          state.activityLog = state.activityLog.filter(
+            (e) => !(e.taskId === t.task.id && (e.kind === "error" || e.status === "error"))
+          );
         }
       }
     }
@@ -2081,6 +2140,7 @@ export class DagScheduler {
     this.leaseManager.releaseAllForRun(runId);
     this.recoverUnflushedActiveElapsed(state);
     this.reconcileStateForContinue(state);
+    state.autoContinueAttempts = 0;
     this.saveState(state);
     ensureHarnessHookInstalled(this.options.workspaceRoot, this.options.extensionRoot);
     return this.driveRun(state);
@@ -2497,9 +2557,87 @@ export class DagScheduler {
     return task;
   }
 
+  private extractPrimaryDeliverableExcerpt(
+    touchedFiles: string[]
+  ): { file: string; preview: string } | undefined {
+    const wsRoot = path.resolve(this.options.workspaceRoot);
+    const candidates = Array.from(
+      new Set(
+        (touchedFiles || [])
+          .map((f) => String(f || "").trim().replace(/\\/g, "/").replace(/^\.\//, ""))
+          .filter((f) => f.length > 0 && /\.md$/i.test(f) && !f.startsWith(".agy-run/"))
+      )
+    );
+    if (candidates.length === 0) return undefined;
+    candidates.sort((a, b) => {
+      const score = (p: string) =>
+        /(?:^|\/)(?:ai\/|research|report|analysis|summary)/i.test(p) ? 0 : 1;
+      return score(a) - score(b);
+    });
+    for (const rel of candidates) {
+      const abs = path.resolve(wsRoot, rel);
+      const relCheck = path.relative(wsRoot, abs);
+      if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) continue;
+      try {
+        if (!fs.statSync(abs).isFile()) continue;
+        const raw = fs.readFileSync(abs, "utf8").slice(0, 12000).replace(/\r\n/g, "\n").trim();
+        if (!raw) continue;
+        const cleaned = raw.replace(/\n{3,}/g, "\n\n");
+        const limit = 1600;
+        if (cleaned.length <= limit) {
+          return { file: rel, preview: cleaned };
+        }
+        const cut = cleaned.slice(0, limit);
+        const lastNl = cut.lastIndexOf("\n");
+        const bounded = (lastNl > 400 ? cut.slice(0, lastNl) : cut).trimEnd();
+        return { file: rel, preview: `${bounded}\n...` };
+      } catch {
+        continue;
+      }
+    }
+    return undefined;
+  }
+
+  writeDebugLog(state: RunState): string | null {
+    try {
+      const runDir = this.getRunDir(state.runId);
+      const ledgerPath = path.join(runDir, "ledger.md");
+      let ledgerText = "";
+      if (fs.existsSync(ledgerPath)) {
+        ledgerText = fs.readFileSync(ledgerPath, "utf8");
+      }
+      const md = buildDebugLogMarkdown(state, {
+        platform: process.platform,
+        nodeVersion: process.version,
+        locale: this.locale(),
+        policy: this.options.callbacks?.getPermissionPolicy?.(),
+        leadModel: this.options.reviewerModel,
+        workerModel: this.options.workerModel,
+        ledgerText,
+      });
+      const debugPath = path.join(runDir, "debug.md");
+      fs.mkdirSync(runDir, { recursive: true });
+      fs.writeFileSync(debugPath, md, "utf8");
+      return debugPath;
+    } catch {
+      return null;
+    }
+  }
+
+  exportDebugLog(runId: string): string | null {
+    if (!runId || !runId.trim()) return null;
+    const state =
+      this.activeState?.runId === runId
+        ? this.activeState
+        : readJsonSafe<RunState | null>(this.getStatePath(runId), null);
+    if (!state) return null;
+    return this.writeDebugLog(state);
+  }
+
   private persistFinalReport(state: RunState): void {
     const locale = this.options.callbacks?.getLocale?.() || "en";
-    const draft = buildRunFinalReport(state, locale);
+    const excerpt = this.extractPrimaryDeliverableExcerpt(state.touchedFiles);
+    const draft = buildRunFinalReport(state, locale, undefined, excerpt);
     try {
       const reportPath = path.join(this.getRunDir(state.runId), "report.md");
       fs.mkdirSync(path.dirname(reportPath), { recursive: true });
@@ -2510,6 +2648,7 @@ export class DagScheduler {
     }
     state.finalReport = draft;
     this.saveState(state);
+    this.writeDebugLog(state);
   }
 
   private getBriefingPath(runId: string): string {
@@ -2648,6 +2787,7 @@ export class DagScheduler {
     this.saveState(state);
 
     const prompt = [
+      this.languageRuleBlock(),
       `You are the Tech Lead performing a FAST read-only triage for run '${state.runId}'.`,
       `Do NOT modify any files. Classify the request type & optimal execution strategy relative to THIS SPECIFIC project (NOT prompt length or keywords).`,
       `If you need to inspect 1-3 relevant files briefly to gauge real blast radius, do so quickly and then output the exact JSON.`,
@@ -2917,11 +3057,13 @@ export class DagScheduler {
       const isWarmSpecRetry = Boolean(specWriterConvId && round > 1);
       const prompt = isWarmSpecRetry
         ? [
+            this.languageRuleBlock(),
             `Refine your previous Step 0 Spec JSON (run '${state.runId}', version ${round}) to fix these issues:`,
             feedback,
             `\nKeep already verified findings and update only the delta. Output the full updated Spec JSON.`,
           ].join("\n")
         : [
+            this.languageRuleBlock(),
             `Execute Step 0 (spec-and-verify) in read-only mode for run '${state.runId}'.`,
             `Original request (verbatim): ${state.originalRequest}`,
             triageHint,
@@ -2960,13 +3102,13 @@ export class DagScheduler {
           role: "spec_reviewer",
           title: `Spec Reviewer (r${round})`,
           waveIndex: (round - 1) * 2 + 1,
-          waveLabel: this.escCopy(`Spec Review (r${round})`, `Phản biện (vòng ${round})`, `仕様レビュー (r${round})`),
+          waveLabel: this.escCopy(`Spec Review (r${round})`, `Kiểm tra thiết kế (vòng ${round})`, `仕様レビュー (r${round})`),
           model: reviewerModel,
           dependsOn: [specTaskId],
           ownedPaths: ["read-only"],
           directiveSummary: this.escCopy(
             `Review spec round ${round} for ambiguity & testability`,
-            `Phản biện spec vòng ${round} (kiểm tra rõ ràng & kiểm thử)`,
+            `Kiểm tra thiết kế vòng ${round} (rà soát rõ ràng & kiểm thử)`,
             `仕様案 r${round} の妥当性と検証可能性をレビュー`
           ),
           status: "pending",
@@ -3095,7 +3237,7 @@ export class DagScheduler {
       maxRounds = Math.max(round, effective.maxSpecRounds);
       if (round === 1) {
         const skippedParts: string[] = [];
-        if (effective.skipSpecReview) skippedParts.push(this.escCopy("Spec Review", "Phản biện", "仕様レビュー"));
+        if (effective.skipSpecReview) skippedParts.push(this.escCopy("Spec Review", "Kiểm tra thiết kế", "仕様レビュー"));
         if (effective.skipPlanner) skippedParts.push(this.escCopy("Planner", "Planner", "Planner"));
         if (effective.skipFinalAcceptor) skippedParts.push(this.escCopy("Final Acceptor", "Nghiệm thu cuối", "最終検収"));
         const skipNote = skippedParts.length > 0
@@ -3140,20 +3282,20 @@ export class DagScheduler {
           role: "spec_reviewer",
           title: `Design Reviewer (r${round})`,
           waveIndex: (round - 1) * 2 + 1,
-          waveLabel: this.escCopy(`Spec Review (r${round})`, `Phản biện (vòng ${round})`, `仕様レビュー (r${round})`),
+          waveLabel: this.escCopy(`Spec Review (r${round})`, `Kiểm tra thiết kế (vòng ${round})`, `仕様レビュー (r${round})`),
           model: reviewerModel,
           dependsOn: [specTaskId],
           ownedPaths: ["read-only"],
           directiveSummary: this.escCopy(
             `Review spec round ${round} for ambiguity & testability`,
-            `Phản biện spec vòng ${round} (kiểm tra rõ ràng & kiểm thử)`,
+            `Kiểm tra thiết kế vòng ${round} (rà soát rõ ràng & kiểm thử)`,
             `仕様案 r${round} の妥当性と検証可能性をレビュー`
           ),
           status: "running",
         });
         this.recordMilestone(state, "spawn", this.escCopy(
           `BA done → Design Reviewer checking (r${round})`,
-          `BA xong → chuyển Phản biện thiết kế rà soát (vòng ${round})`,
+          `BA xong → chuyển Kiểm tra thiết kế rà soát (vòng ${round})`,
           `Spec 案完了 → Spec Reviewer が確認中 (r${round})`
         ));
         this.saveState(state);
@@ -3169,9 +3311,13 @@ export class DagScheduler {
           : specRefText.length > 12000
             ? `Act as independent Tech Reviewer. Read '${specFilePath}' via read_file and find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable/brittle ACs (flag brittle Get-Content mega-regexes >4 clauses, hardcoded long UI copy, or anti-DRY literal checks as major) with concrete evidence. Do NOT use shell output redirection ('>'/'>>') or write temp files to $env:TEMP; run 'git diff -- <file>' or 'read_file' directly.`
             : `Act as independent Tech Reviewer. Find ONLY blocker/major ambiguities, missing requirements, unverified changeLocations, or untestable/brittle ACs (flag brittle Get-Content mega-regexes >4 clauses, hardcoded long UI copy, or anti-DRY literal checks as major) with concrete evidence. Do NOT use shell output redirection ('>'/'>>') or write temp files to $env:TEMP; run 'git diff -- <file>' or 'read_file' directly.\n\nSPEC:\n${specRefText}`;
-        const skepticPrompt = attachmentsBlock
-          ? `${skepticPromptBase}\n\n${attachmentsBlock}`
-          : skepticPromptBase;
+        const skepticPrompt = [
+          this.languageRuleBlock(),
+          skepticPromptBase,
+          attachmentsBlock,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
         const skepticRes = await this.runner.run({
           workspaceRoot: this.options.workspaceRoot,
           runId: state.runId,
@@ -3391,6 +3537,7 @@ export class DagScheduler {
       const specText = JSON.stringify(state.spec, null, 2);
       const specPath = path.join(this.getRunDir(state.runId), "spec.json");
       const prompt = [
+        this.languageRuleBlock(),
         `Create a conflict-free Task DAG JSON for this locked Spec.`,
         `Shared briefing (read first to avoid re-scanning): ${briefingPath}`,
         `Rules:`,
@@ -3812,6 +3959,7 @@ export class DagScheduler {
           ? "To delete files inside ownedPaths, run Remove-Item -LiteralPath 'rel/path1','rel/path2' (or rm) with explicit literal paths (never variables like $var or wildcards)."
           : "File DELETE/MOVE permission is currently disabled in Settings: do NOT delete/move/rename files via shell; if deletion is required, report NEEDS_COORDINATOR.";
       const prompt = [
+        this.languageRuleBlock(),
         `Follow worker-execute skill. Task ID: ${task.id} (${task.title})`,
         `Shared briefing (read first to reuse prior research & avoid re-scanning): ${this.getBriefingPath(state.runId)}`,
         scopeLine,
@@ -3876,7 +4024,8 @@ export class DagScheduler {
         configuredCliPath: this.options.configuredCliPath,
         resumeConversationId: tState.conversationId,
         jsonSchema: WORKER_REPORT_JSON_SCHEMA,
-        maxWallTimeMs: 15 * 60 * 1000,
+        activeToolTimeoutMs: 12 * 60 * 1000,
+        maxWallTimeMs: 30 * 60 * 1000,
         onEvent: this.createWorkerEventHandler(state, task.id),
         onPid: (pid) => this.attachAgentPid(state, task.id, pid),
       });
@@ -4390,6 +4539,7 @@ export class DagScheduler {
       const attachmentsBlock = formatRunAttachmentsBlock(state.attachments);
       const isWarmReview = Boolean(reviewerConvId && round > 1);
       const prompt = [
+        this.languageRuleBlock(),
         isWarmReview
           ? `Execute converge-review round ${round} (delta re-check). Verify prior findings are resolved and check only newly modified lines.`
           : `Execute converge-review round ${round}. Focus on touched files and machine evidence.`,
@@ -4910,6 +5060,7 @@ export class DagScheduler {
 
     const attachmentsBlock = formatRunAttachmentsBlock(state.attachments);
     const prompt = [
+      this.languageRuleBlock(),
       `Execute final-accept 3-tier verification.`,
       `Original user request (verbatim): ${state.originalRequest}`,
       attachmentsBlock ? `\n${attachmentsBlock}\n` : "",

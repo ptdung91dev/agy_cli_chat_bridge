@@ -1,16 +1,73 @@
-import type { RunFinalReport, RunState } from "../orchestrator/types.js";
-import { formatCompactTokens } from "./chatFeatures.js";
+import type { RunFinalReport, RunState, TriageDecision } from "../orchestrator/types.js";
+import type { PermissionPolicy } from "./permissionPolicy.js";
+import { formatCompactTokens, formatElapsedDuration } from "./chatFeatures.js";
 import type { UiLocale } from "./i18n.js";
 
 function pickReportCopy(locale: UiLocale, en: string, vi: string, ja: string): string {
   return locale === "vi" ? vi : locale === "ja" ? ja : en;
 }
 
+const CATEGORY_LABELS: Record<TriageDecision["category"], { en: string; vi: string; ja: string }> = {
+  qa_or_audit: {
+    en: "Read-only research / audit",
+    vi: "Nghiên cứu / Rà soát chỉ đọc",
+    ja: "読み取り専用調査・監査",
+  },
+  prototype_demo: {
+    en: "Prototype / Demo",
+    vi: "Bản mẫu / Demo",
+    ja: "プロトタイプ / デモ",
+  },
+  docs_or_config: {
+    en: "Docs / Configuration",
+    vi: "Tài liệu / Cấu hình",
+    ja: "ドキュメント / 設定",
+  },
+  micro_fix: {
+    en: "Small bugfix / UI tweak",
+    vi: "Sửa lỗi nhỏ / Tinh chỉnh UI",
+    ja: "小規模修正 / UI微調整",
+  },
+  single_feature: {
+    en: "Single feature",
+    vi: "Tính năng đơn lẻ",
+    ja: "単一機能",
+  },
+  bug_investigation: {
+    en: "Bug investigation",
+    vi: "Điều tra nguyên nhân lỗi",
+    ja: "バグ原因調査",
+  },
+  multi_change: {
+    en: "Coordinated multi-file change",
+    vi: "Thay đổi phối hợp nhiều file",
+    ja: "複数箇所の協調変更",
+  },
+  complex_system: {
+    en: "Complex / Architecture change",
+    vi: "Thay đổi kiến trúc / Hệ thống phức tạp",
+    ja: "複雑・アーキテクチャ変更",
+  },
+  unknown: {
+    en: "General task",
+    vi: "Tác vụ tổng quát",
+    ja: "一般タスク",
+  },
+};
+
+const STRATEGY_LABELS: Record<TriageDecision["strategy"], { en: string; vi: string; ja: string }> = {
+  direct_execute: { en: "Direct execute", vi: "Thực thi trực tiếp", ja: "直接実行" },
+  light_flow: { en: "Lightweight flow", vi: "Luồng gọn", ja: "軽量フロー" },
+  standard_flow: { en: "Standard flow", vi: "Luồng chuẩn", ja: "標準フロー" },
+  full_rigor: { en: "Full rigorous flow", vi: "Quy trình chặt chẽ đầy đủ", ja: "厳格フルフロー" },
+};
+
 /** Build structured end-of-run summary report deterministically from RunState (zero extra tokens). */
 export function buildRunFinalReport(
   state: RunState,
   locale: UiLocale = "en",
-  markdownPath?: string
+  markdownPath?: string,
+  deliverableExcerpt?: { file: string; preview: string }
 ): RunFinalReport {
   const outcome: RunFinalReport["outcome"] =
     state.stage === "COMPLETED"
@@ -44,18 +101,19 @@ export function buildRunFinalReport(
   );
   const evidence = Array.isArray(state.evidence) ? state.evidence : [];
   const failedEvidence = evidence.filter((e) => !e.passed);
-  const completedTaskCount = workDone.filter((w) => w.status === "completed").length;
+  const completedTasks = workDone.filter((w) => w.status === "completed");
+  const completedTaskCount = completedTasks.length;
 
   const isReadOnlyAudit =
     state.triage?.category === "qa_or_audit" && !state.triage.shouldModifySourceCode;
   const headline =
     outcome === "completed"
-      ? isReadOnlyAudit && changedFiles.length === 0
+      ? isReadOnlyAudit
         ? pickReportCopy(
             locale,
-            `Completed read-only audit (${completedTaskCount}/${workDone.length} task(s))`,
-            `Hoàn thành rà soát chỉ đọc (${completedTaskCount}/${workDone.length} việc)`,
-            `読み取り専用調査が完了しました（${completedTaskCount}/${workDone.length} タスク）`
+            `Completed research/audit (${completedTaskCount}/${workDone.length} task(s) · ${changedFiles.length} file(s))`,
+            `Hoàn thành nghiên cứu / rà soát (${completedTaskCount}/${workDone.length} việc · ${changedFiles.length} file)`,
+            `調査・監査が完了しました（${completedTaskCount}/${workDone.length} タスク · ${changedFiles.length} 件）`
           )
         : pickReportCopy(
             locale,
@@ -91,32 +149,48 @@ export function buildRunFinalReport(
           `一時停止中（${completedTaskCount}/${workDone.length} タスク完了）`
         );
 
-  const analysisParts: string[] = [];
-  if (state.triage?.reason?.trim()) {
-    analysisParts.push(
-      `${pickReportCopy(locale, "Classification", "Phân loại", "分類")}: ${state.triage.category} -> ${state.triage.strategy} (${state.triage.reason.trim()})`
-    );
-  }
-  if (state.spec?.interpretation?.trim()) {
-    analysisParts.push(state.spec.interpretation.trim());
-  }
-  if (Array.isArray(state.spec?.goals) && state.spec.goals.length > 0) {
-    analysisParts.push(
-      `${pickReportCopy(locale, "Goals", "Mục tiêu", "目的")}: ${state.spec.goals.join("; ")}`
-    );
-  }
+  const triageCatLabel = state.triage?.category
+    ? CATEGORY_LABELS[state.triage.category]?.[locale] || state.triage.category
+    : "";
+  const triageStratLabel = state.triage?.strategy
+    ? STRATEGY_LABELS[state.triage.strategy]?.[locale] || state.triage.strategy
+    : "";
+  const triageLabel = triageCatLabel
+    ? `${triageCatLabel}${triageStratLabel ? ` (${triageStratLabel})` : ""}`
+    : undefined;
+
   const latestOpenEsc = [...(state.escalations || [])].reverse().find((e) => !e.resolved);
+  const executiveParts: string[] = [];
   if (outcome !== "completed") {
     if (state.lastError?.trim()) {
-      analysisParts.push(
-        `${pickReportCopy(locale, "Root cause / error", "Nguyên nhân / lỗi dừng", "停止理由 / エラー")}: ${state.lastError.trim()}`
+      executiveParts.push(
+        `${pickReportCopy(locale, "Root cause / Error", "Nguyên nhân / Lỗi dừng", "停止理由 / エラー")}: ${state.lastError.trim()}`
       );
     } else if (latestOpenEsc?.message?.trim()) {
-      analysisParts.push(
+      executiveParts.push(
         `${pickReportCopy(locale, "Blocking issue", "Vấn đề đang chờ xử lý", "保留中の課題")}: ${latestOpenEsc.message.trim()}`
       );
     }
   }
+  if (state.acceptanceSummary?.trim()) {
+    executiveParts.push(state.acceptanceSummary.trim());
+  }
+  const doneSummaries = completedTasks
+    .map((w) => w.summary)
+    .filter((s) => s.length > 0 && s !== state.acceptanceSummary?.trim());
+  if (doneSummaries.length > 0) {
+    for (const s of doneSummaries) {
+      if (!executiveParts.includes(s)) executiveParts.push(s);
+    }
+  }
+  if (executiveParts.length === 0 && state.spec?.interpretation?.trim()) {
+    executiveParts.push(state.spec.interpretation.trim());
+  }
+
+  const rootCauseOrAnalysis = state.spec?.interpretation?.trim() || state.triage?.reason?.trim() || undefined;
+  const scopeGoals = Array.isArray(state.spec?.goals)
+    ? state.spec.goals.map((g) => String(g || "").trim()).filter(Boolean)
+    : undefined;
 
   const issuesAndNotes: string[] = [];
   for (const w of workDone) {
@@ -150,7 +224,11 @@ export function buildRunFinalReport(
     generatedAt: state.updatedAt || state.createdAt || new Date().toISOString(),
     outcome,
     headline,
-    rootCauseOrAnalysis: analysisParts.length > 0 ? analysisParts.join("\n") : undefined,
+    triageLabel,
+    executiveSummary: executiveParts.length > 0 ? executiveParts.join("\n\n") : undefined,
+    deliverableExcerpt: deliverableExcerpt ?? state.finalReport?.deliverableExcerpt,
+    rootCauseOrAnalysis,
+    scopeGoals: scopeGoals && scopeGoals.length > 0 ? scopeGoals : undefined,
     acceptanceSummary: state.acceptanceSummary?.trim() || undefined,
     intentCheck: state.acceptanceIntentCheck?.trim() || undefined,
     workDone,
@@ -181,6 +259,9 @@ export function formatRunReportMarkdown(
     "",
     `- **${pickReportCopy(locale, "Outcome", "Trạng thái", "結果")}**: ${report.outcome.toUpperCase()} (${state.stage})`,
     `- **${pickReportCopy(locale, "Summary", "Tóm tắt", "要約")}**: ${report.headline}`,
+    ...(report.triageLabel
+      ? [`- **${pickReportCopy(locale, "Task type", "Loại yêu cầu", "分類")}**: ${report.triageLabel}`]
+      : []),
     `- **${pickReportCopy(locale, "Tokens", "Token đã dùng", "使用トークン")}**: ${formatCompactTokens(state.usage.totalTokens)}`,
     `- **${pickReportCopy(locale, "Generated at", "Thời điểm", "生成日時")}**: ${report.generatedAt}`,
     "",
@@ -189,19 +270,23 @@ export function formatRunReportMarkdown(
     "",
   ];
 
-  if (report.rootCauseOrAnalysis) {
+  if (report.executiveSummary) {
     lines.push(
-      `## ${pickReportCopy(locale, "Analysis & Root Cause", "Phân tích & Nguyên nhân", "分析・原因")}`,
-      report.rootCauseOrAnalysis,
+      `## ${pickReportCopy(locale, "Conclusion & Key Outcomes", "Kết luận & Kết quả chính", "結論・主な結果")}`,
+      report.executiveSummary,
       ""
     );
+    if (report.intentCheck) {
+      lines.push(`- **Intent check**: ${report.intentCheck}`, "");
+    }
   }
 
-  if (report.acceptanceSummary || report.intentCheck) {
-    lines.push(`## ${pickReportCopy(locale, "Final Acceptance", "Kết luận nghiệm thu", "最終受入判定")}`);
-    if (report.acceptanceSummary) lines.push(report.acceptanceSummary);
-    if (report.intentCheck) lines.push(`- **Intent check**: ${report.intentCheck}`);
-    lines.push("");
+  if (report.deliverableExcerpt?.preview) {
+    lines.push(
+      `## ${pickReportCopy(locale, "Report Deliverable Preview", "Nội dung báo cáo chi tiết", "成果物レポート抜粋")}: \`${report.deliverableExcerpt.file}\``,
+      report.deliverableExcerpt.preview,
+      ""
+    );
   }
 
   lines.push(`## ${pickReportCopy(locale, "Work Completed", "Công việc đã thực hiện", "実施内容")}`);
@@ -241,6 +326,16 @@ export function formatRunReportMarkdown(
   }
   lines.push("");
 
+  if (report.rootCauseOrAnalysis || (report.scopeGoals && report.scopeGoals.length > 0)) {
+    lines.push(`## ${pickReportCopy(locale, "Analyzed Scope & Goals", "Phạm vi & Mục tiêu đã phân tích", "分析された範囲と目標")}`);
+    if (report.rootCauseOrAnalysis) lines.push(report.rootCauseOrAnalysis);
+    if (report.scopeGoals && report.scopeGoals.length > 0) {
+      lines.push("");
+      for (const g of report.scopeGoals) lines.push(`- ${g}`);
+    }
+    lines.push("");
+  }
+
   if (report.issuesAndNotes.length > 0) {
     lines.push(`## ${pickReportCopy(locale, "Risks, Issues & Notes", "Lưu ý / Rủi ro / Vấn đề", "リスク・課題・メモ")}`);
     for (const note of report.issuesAndNotes) {
@@ -248,6 +343,196 @@ export function formatRunReportMarkdown(
     }
     lines.push("");
   }
+
+  return lines.join("\n");
+}
+
+export interface DebugLogOptions {
+  extensionVersion?: string;
+  platform?: string;
+  nodeVersion?: string;
+  locale?: UiLocale;
+  policy?: PermissionPolicy;
+  leadModel?: string;
+  workerModel?: string;
+  ledgerText?: string;
+}
+
+function escapeTableCell(raw: string): string {
+  return String(raw || "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
+function computeAgentDebugElapsed(
+  startedAt?: string,
+  finishedAt?: string,
+  activeElapsedMs?: number
+): string {
+  if (typeof activeElapsedMs === "number" && Number.isFinite(activeElapsedMs)) {
+    return formatElapsedDuration(activeElapsedMs);
+  }
+  if (!startedAt) return "-";
+  const s = Date.parse(startedAt);
+  const e = finishedAt ? Date.parse(finishedAt) : NaN;
+  if (!Number.isFinite(s) || !Number.isFinite(e) || e < s) return "-";
+  return formatElapsedDuration(e - s);
+}
+
+/** Build a compact, single-file Markdown debug dump for improving the extension. Never includes base64 image payloads. */
+export function buildDebugLogMarkdown(
+  state: RunState,
+  opts: DebugLogOptions = {}
+): string {
+  const lines: string[] = [
+    `# Debug Log: ${state.runId}`,
+    "",
+    "## 1. Environment & Run Metadata",
+    `- runId: \`${state.runId}\``,
+    `- stage: \`${state.stage}\` | flowTier: \`${state.flowTier}\``,
+    `- generatedAt: \`${new Date().toISOString()}\``,
+    ...(opts.extensionVersion ? [`- extensionVersion: \`${opts.extensionVersion}\``] : []),
+    `- platform: \`${opts.platform || "-"}\` | node: \`${opts.nodeVersion || "-"}\``,
+    `- locale: \`${opts.locale || "-"}\``,
+    `- leadModel: \`${opts.leadModel || "-"}\` | workerModel: \`${opts.workerModel || "-"}\``,
+    `- specRound: ${state.specRound} | reviewRound: ${state.reviewRound}/${state.maxReviewRounds} | autoContinueAttempts: ${state.autoContinueAttempts ?? 0}`,
+    `- activeElapsed: ${formatElapsedDuration(state.activeElapsedMs ?? 0)}`,
+    `- tokens: total=${state.usage.totalTokens} (in=${state.usage.inputTokens}, out=${state.usage.outputTokens}, cache=${state.usage.cachedReadTokens}, thought=${state.usage.thoughtTokens})`,
+  ];
+
+  if (opts.policy) {
+    lines.push(
+      `- policy: workspaceFiles=${opts.policy.allowWorkspaceFiles}, outsideFiles=${opts.policy.allowOutsideWorkspaceFiles}, allowEdit=${opts.policy.allowFileEdit}, allowDelete=${opts.policy.allowFileDelete}, db=${opts.policy.dbAccessMode}, turbo=${opts.policy.turboNoQuestion}`
+    );
+  }
+  lines.push("");
+
+  lines.push("## 2. Request & Triage");
+  const reqTrimmed = String(state.originalRequest || "").trim().slice(0, 1500);
+  lines.push(reqTrimmed || "-");
+  if (Array.isArray(state.attachments) && state.attachments.length > 0) {
+    lines.push("", "Attachments:");
+    for (const att of state.attachments) {
+      lines.push(`- [${att.kind}] ${att.name} -> \`${att.path}\``);
+    }
+  }
+  if (state.triage) {
+    lines.push(
+      "",
+      `- category: \`${state.triage.category}\` | strategy: \`${state.triage.strategy}\` | tier: \`${state.triage.tier}\` | source: \`${state.triage.source}\``,
+      `- shouldModifySourceCode: ${state.triage.shouldModifySourceCode} | autoEscalated: ${Boolean(state.triage.autoEscalated)}`,
+      `- reason: ${state.triage.reason || "-"}`
+    );
+    if (Array.isArray(state.triage.riskSignals) && state.triage.riskSignals.length > 0) {
+      lines.push(`- riskSignals: ${state.triage.riskSignals.join(", ")}`);
+    }
+  }
+  lines.push("");
+
+  lines.push("## 3. Agent Execution Table");
+  const agents = state.agents || [];
+  if (agents.length === 0) {
+    lines.push("- (no agents recorded)");
+  } else {
+    lines.push("| id | role | status | model | elapsed | tokens | errors | summary |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
+    for (const a of agents) {
+      const errN = a.errorCount ?? a.errorDetails?.length ?? 0;
+      const summary = escapeTableCell((a.resultSummary || a.currentActivity || "").slice(0, 120));
+      lines.push(
+        `| ${escapeTableCell(a.id)} | ${escapeTableCell(a.role)} | ${escapeTableCell(a.status)} | ${escapeTableCell(a.model || "-")} | ${computeAgentDebugElapsed(a.startedAt, a.finishedAt, a.activeElapsedMs)} | ${a.tokens} | ${errN} | ${summary} |`
+      );
+    }
+  }
+  lines.push("");
+
+  lines.push("## 4. Errors, Failed Tools & Escalations");
+  let wroteErrSection = false;
+  if (state.lastError?.trim()) {
+    lines.push(`- **lastError**: ${state.lastError.trim()}`);
+    wroteErrSection = true;
+  }
+  for (const a of agents) {
+    for (const d of a.errorDetails || []) {
+      lines.push(`- **[${a.id}] errorDetail**: ${d}`);
+      wroteErrSection = true;
+    }
+    for (const tl of a.tools || []) {
+      if (tl.status === "error") {
+        lines.push(`- **[${a.id}] tool error**: ${tl.name}${tl.target ? `: ${tl.target}` : ""}${tl.errorMessage ? ` (${tl.errorMessage})` : ""}`);
+        wroteErrSection = true;
+      }
+    }
+  }
+  for (const esc of state.escalations || []) {
+    lines.push(
+      `- **[escalation ${esc.id}]** kind=\`${esc.kind}\` task=\`${esc.taskId || "-"}\` resolved=${Boolean(esc.resolved)}${esc.resolution ? ` resolution="${esc.resolution}"` : ""} title="${esc.title}"`
+    );
+    if (esc.message?.trim()) {
+      lines.push(`  - ${esc.message.trim().slice(0, 800)}`);
+    }
+    wroteErrSection = true;
+  }
+  if (!wroteErrSection) {
+    lines.push("- (none)");
+  }
+  lines.push("");
+
+  const evidence = state.evidence || [];
+  const failedEvidence = evidence.filter((e) => !e.passed);
+  lines.push(`## 5. Verification (${evidence.length - failedEvidence.length}/${evidence.length})`);
+  const acCmdMap = new Map<string, string>();
+  for (const req of state.spec?.requirements || []) {
+    for (const ac of req.acceptance || []) {
+      acCmdMap.set(ac.id, ac.check);
+    }
+  }
+  if (failedEvidence.length > 0) {
+    for (const ev of failedEvidence) {
+      const cmd = acCmdMap.get(ev.acId);
+      lines.push(`- **[${ev.acId}]** req=\`${ev.requirementId}\` how=\`${ev.how}\` exit=${ev.exitCode ?? 1}`);
+      if (cmd) lines.push(`  - cmd: \`${cmd}\``);
+      if (ev.outputSummary?.trim()) {
+        lines.push(`  - output: ${ev.outputSummary.trim().slice(0, 1000)}`);
+      }
+    }
+  } else if (evidence.length > 0) {
+    lines.push("- All recorded checks passed.");
+  } else {
+    lines.push("- (no checks recorded)");
+  }
+  if (state.verifiedFalsePositiveAcs && Object.keys(state.verifiedFalsePositiveAcs).length > 0) {
+    lines.push("", "Verified false-positive ACs:");
+    for (const [acId, fp] of Object.entries(state.verifiedFalsePositiveAcs)) {
+      lines.push(`- [${acId}] target=\`${fp.targetFile}\`: ${fp.reason}`);
+    }
+  }
+  lines.push("");
+
+  lines.push("## 6. Tasks & Touched Files");
+  for (const t of state.tasks || []) {
+    lines.push(
+      `- **[${t.task.id}]** \`${t.status}\` attempts=${t.attempts} title="${t.task.title}" files=[${t.changedFiles.join(", ")}]`
+    );
+    if (t.summary?.trim()) lines.push(`  - summary: ${t.summary.trim().slice(0, 400)}`);
+    if (t.lastError?.trim()) lines.push(`  - error: ${t.lastError.trim().slice(0, 400)}`);
+    if (Array.isArray(t.risks) && t.risks.length > 0) {
+      lines.push(`  - risks: ${t.risks.join(" | ")}`);
+    }
+  }
+  const touched = Array.from(new Set(state.touchedFiles || []));
+  lines.push(`- touchedFiles (${touched.length}): ${touched.join(", ") || "(none)"}`);
+  lines.push("");
+
+  lines.push("## 7. Orchestrator Ledger (tail)");
+  const ledgerLines = String(opts.ledgerText || "")
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0)
+    .slice(-150);
+  if (ledgerLines.length > 0) {
+    lines.push("```text", ...ledgerLines, "```");
+  } else {
+    lines.push("- (no ledger entries)");
+  }
+  lines.push("");
 
   return lines.join("\n");
 }

@@ -1024,14 +1024,21 @@ describe("Harness inline chat integration & live events", () => {
     assert.ok(longInfo.errorDetails[0].includes("ERR_MID"));
     assert.ok(longInfo.errorDetails[0].includes("ERR_END"));
 
-    // Inspector UI: single scroll container, copy button, resize handle, and amber recovered badge
+    // Inspector UI: single scroll container, copy button, resize handle, and error vs finding distinction
     const hpSrc = fs.readFileSync(path.resolve("webview/harnessPanel.ts"), "utf8");
     const cssSrc = fs.readFileSync(path.resolve("webview/styles.css"), "utf8");
+    const i18nSrc = fs.readFileSync(path.resolve("src/shared/i18n.ts"), "utf8");
+    const schedSrc = fs.readFileSync(path.resolve("src/orchestrator/dagScheduler.ts"), "utf8");
+    assert.doesNotMatch(i18nSrc, /Phản biện/);
+    assert.doesNotMatch(schedSrc, /Phản biện/);
     assert.match(hpSrc, /data-h-copy-errors/);
     assert.match(hpSrc, /data-h-insp-resize/);
     assert.match(hpSrc, /h-node-err-badge is-recovered/);
+    assert.match(hpSrc, /h-node-err-badge is-finding/);
     assert.doesNotMatch(hpSrc, /style="height:/);
     assert.match(cssSrc, /\.h-node-err-badge\.is-recovered/);
+    assert.match(cssSrc, /\.h-node-err-badge\.is-finding/);
+    assert.match(cssSrc, /\.h-insp-tab\.is-finding/);
     assert.match(cssSrc, /\.h-insp-resizer/);
     assert.match(cssSrc, /\.h-insp-copy-btn/);
     const errListBlock = cssSrc.match(/\.h-insp-err-list\s*\{([^}]*)\}/)?.[1] || "";
@@ -1039,18 +1046,100 @@ describe("Harness inline chat integration & live events", () => {
     assert.doesNotMatch(errListBlock, /max-height\s*:/);
     const ioValBlock = cssSrc.match(/\.h-io-val\s*\{([^}]*)\}/)?.[1] || "";
     assert.doesNotMatch(ioValBlock, /-webkit-line-clamp/);
+
+    // Verify issueKind: review/check findings -> "finding", real CLI/tool/worker errors -> "error"
+    assert.equal(duringReview.issueKind, "finding");
+    assert.equal(getNodeErrorInfo(fakeRun, acceptorNode).issueKind, "error");
+    const reviewFindingNode = {
+      id: "review-r1",
+      role: "code_reviewer",
+      title: "Code Reviewer (r1)",
+      waveIndex: 100,
+      status: "completed",
+      dependsOn: [],
+      ownedPaths: ["a.ts"],
+      tokens: 100,
+      tools: [],
+      errorDetails: ["[major] a.ts: missing null guard"],
+      errorCount: 1,
+    };
+    assert.equal(getNodeErrorInfo(fakeRun, reviewFindingNode).issueKind, "finding");
+    const workerErrNode = { ...reviewFindingNode, id: "T1", role: "worker" };
+    assert.equal(getNodeErrorInfo(fakeRun, workerErrNode).issueKind, "error");
+
+    // Transient mid-run probe/argument tool errors are suppressed; terminal real tool errors include errorMessage
+    const transientToolsNode = {
+      id: "task-1",
+      role: "worker",
+      title: "Fix",
+      waveIndex: 1,
+      status: "failed",
+      dependsOn: [],
+      ownedPaths: ["a.cs"],
+      tokens: 100,
+      tools: [
+        { key: "1", name: "read_file", target: "Unit.cs", status: "error", errorMessage: "file does not exist" },
+        { key: "2", name: "read_file", target: "PhysicsKernel.cs", status: "error", errorMessage: "invalid line range: StartLine 401 is greater than EndLine 250" },
+        { key: "3", name: "run_command", target: "Select-String ...", status: "error", errorMessage: "invalid arguments: missing property 'WaitMsBeforeAsync'" },
+        { key: "4", name: "run_command", target: "dotnet build", status: "error", errorMessage: "exit code 1" },
+      ],
+      errorDetails: ["task-1: Worker 'task-1' exceeded inactivity watchdog (600s) while running run_command: dotnet run -- selftest."],
+      errorCount: 1,
+    };
+    const transientToolsRun = {
+      ...fakeRun,
+      activityLog: [
+        { ts: "2026-12-31T00:00:01Z", taskId: "task-1", kind: "error", status: "error", summary: "read_file: Unit.cs (file does not exist)" },
+        { ts: "2026-12-31T00:00:02Z", taskId: "task-1", kind: "error", status: "error", summary: "run_command: Select-String ... (invalid arguments: missing property 'WaitMsBeforeAsync')" },
+      ],
+    };
+    const transientInfo = getNodeErrorInfo(transientToolsRun, transientToolsNode);
+    assert.ok(transientInfo.errorDetails.some((d) => d.includes("dotnet build (exit code 1)")));
+    assert.ok(!transientInfo.errorDetails.some((d) => d.includes("Unit.cs")));
+    assert.ok(!transientInfo.errorDetails.some((d) => d.includes("PhysicsKernel.cs")));
+    assert.ok(!transientInfo.errorDetails.some((d) => d.includes("Select-String")));
+
+    // Errors in activityLog recorded before the current attempt's startedAt are ignored
+    const restartedNode = {
+      ...transientToolsNode,
+      status: "running",
+      startedAt: "2026-12-31T00:05:00Z",
+      tools: [],
+      errorDetails: [],
+      errorCount: 0,
+    };
+    const restartedRun = {
+      ...fakeRun,
+      activityLog: [
+        { ts: "2026-12-31T00:01:00Z", taskId: "task-1", kind: "error", status: "error", summary: "stale old attempt error" },
+      ],
+    };
+    const restartedInfo = getNodeErrorInfo(restartedRun, restartedNode);
+    assert.equal(restartedInfo.errorCount, 0);
+    assert.deepEqual(restartedInfo.errorDetails, []);
   });
 
   it("renders Team AI Report tab, completion banner, and legacy fallback report cleanly", async () => {
     const {
+      buildRunAttachmentsHtml,
       buildRunReportSummary,
       formatInlineReportMarkdown,
     } = await loadBundledModule("webview/harnessPanel.ts");
     const cvpSrc = fs.readFileSync(path.resolve("src/extension/chatViewProvider.ts"), "utf8");
     const hpSrc = fs.readFileSync(path.resolve("webview/harnessPanel.ts"), "utf8");
+    const osSrc = fs.readFileSync(path.resolve("src/orchestrator/orchestratorService.ts"), "utf8");
+    const cssSrc = fs.readFileSync(path.resolve("webview/styles.css"), "utf8");
     assert.match(cvpSrc, /id="btnTeamSubReport"/);
     assert.match(hpSrc, /data-h-open-report/);
     assert.match(hpSrc, /data-h-copy-report/);
+    assert.match(hpSrc, /data-h-open-file="debug\.md"/);
+    assert.match(cvpSrc, /exportDebugLog/);
+    assert.match(hpSrc, /data-h-open-ws-file/);
+    assert.match(hpSrc, /data-h-preview-img/);
+    assert.match(osSrc, /hydrateRunAttachmentsForSnapshot/);
+    assert.match(cssSrc, /\.h-report-callout/);
+    assert.match(cssSrc, /\.h-report-excerpt/);
+    assert.match(cssSrc, /\.h-att-thumb-img/);
 
     const legacyRun = {
       runId: "run-legacy",
@@ -1100,5 +1189,26 @@ describe("Harness inline chat integration & live events", () => {
     assert.match(md, /Báo cáo tổng hợp kết quả/);
     assert.match(md, /Switched to rAF throttling/);
     assert.match(md, /a\.tsx/);
+
+    const attHtml = buildRunAttachmentsHtml(
+      {
+        ...legacyRun,
+        attachments: [
+          {
+            kind: "image",
+            name: "01-image.png",
+            path: ".agy-run/run-legacy/attachments/01-image.png",
+            mimeType: "image/png",
+            previewDataUrl: "data:image/png;base64,AAAA",
+          },
+          { kind: "file", name: "notes.md", path: "notes.md" },
+        ],
+      },
+      "vi",
+      false
+    );
+    assert.match(attHtml, /data-h-preview-img="data:image\/png;base64,AAAA"/);
+    assert.match(attHtml, /<img class="h-att-thumb-img"/);
+    assert.match(attHtml, /data-h-open-ws-file="notes\.md"/);
   });
 });

@@ -23,7 +23,7 @@ export function buildReplyLanguageInstruction(
     case "en":
       return "[Response Language] Always write your replies, explanations, and summaries in natural English (keep code, identifiers, commands, and file paths unchanged).";
     case "vi":
-      return "[Chỉ thị ngôn ngữ] Luôn trả lời, giải thích và tóm tắt bằng tiếng Việt tự nhiên (giữ nguyên code, định danh, lệnh và đường dẫn tệp).";
+      return "[Chỉ thị ngôn ngữ] Luôn trả lời, giải thích và tóm tắt bằng tiếng Việt có dấu Unicode đầy đủ, tự nhiên và rõ ràng (TUYỆT ĐỐI không viết tiếng Việt không dấu; giữ nguyên code, định danh, lệnh và đường dẫn tệp).";
     case "custom": {
       const trimmed = customText.trim();
       if (!trimmed) return "";

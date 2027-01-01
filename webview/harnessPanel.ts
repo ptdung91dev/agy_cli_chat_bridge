@@ -29,6 +29,7 @@ export interface HarnessInlineDeps {
   emptyState: HTMLElement;
   post: (msg: WebviewToExtensionMessage) => void;
   getLocale: () => UiLocale;
+  onOpenImage?: (src: string, alt?: string) => void;
   onRunningChange?: (running: boolean) => void;
   onHeaderStateChange?: (state: HarnessTopBarState) => void;
   scrollToBottom: () => void;
@@ -232,10 +233,12 @@ interface GraphEdge {
   anim?: boolean;
 }
 
+export type NodeIssueKind = "error" | "finding";
+
 export function getNodeErrorInfo(
   run: RunState,
   node: HarnessAgentNode
-): { errorCount: number; errorDetails: string[]; isRecovered: boolean } {
+): { errorCount: number; errorDetails: string[]; isRecovered: boolean; issueKind: NodeIssueKind } {
   const details: string[] = [];
   const pushUnique = (raw?: string) => {
     const clean = String(raw || "").trim();
@@ -244,6 +247,11 @@ export function getNodeErrorInfo(
   };
 
   const isVerifyNode = node.id === "verify" || node.role === "tester";
+  const isCheckRole =
+    isVerifyNode ||
+    node.role === "spec_reviewer" ||
+    node.role === "code_reviewer" ||
+    node.role === "acceptor";
   const isVerifySummaryNoise = (line: string) =>
     /^(?:Đạt\s+\d+\/\d+|\d+\/\d+\s+(?:passed|合格))$/.test(line.trim());
 
@@ -289,11 +297,14 @@ export function getNodeErrorInfo(
       evidenceList.length > 0
         ? details.length
         : Math.max(node.errorCount ?? 0, details.length);
+    const issueKind: NodeIssueKind =
+      evidenceList.length === 0 && node.status === "failed" ? "error" : "finding";
 
     return {
       errorCount: hadError ? Math.max(1, count) : 0,
       errorDetails: details.slice(0, 30),
       isRecovered,
+      issueKind,
     };
   }
 
@@ -314,21 +325,62 @@ export function getNodeErrorInfo(
     }
   }
 
-  // 3) Error entries in activityLog for this node
+  // 3) Error entries in activityLog & 4) Failed tools summary
+  //    (skip harmless transient read_file probes and mid-run probe/argument errors when agent continued)
+  const toolsList = node.tools || [];
+  const transientToolTextKeys = new Set<string>();
+  const remainingToolErrors: typeof toolsList = [];
+  for (let idx = 0; idx < toolsList.length; idx++) {
+    const tl = toolsList[idx];
+    if (tl.status !== "error") continue;
+    const baseText = `${tl.name}${tl.target ? `: ${tl.target}` : ""}`;
+    const fullText = `${baseText}${tl.errorMessage ? ` (${tl.errorMessage})` : ""}`;
+    const isCompletedRead = node.status === "completed" && tl.name === "read_file";
+    const isTransientSelfRecovered =
+      idx < toolsList.length - 1 &&
+      (tl.name === "read_file" ||
+        /file does not exist|invalid line range|invalid arguments:/i.test(
+          tl.errorMessage || ""
+        ));
+    if (isCompletedRead || isTransientSelfRecovered) {
+      transientToolTextKeys.add(baseText.slice(0, 180));
+      transientToolTextKeys.add(fullText.slice(0, 180));
+      continue;
+    }
+    remainingToolErrors.push(tl);
+  }
+
+  const nodeStartedMs = node.startedAt ? Date.parse(node.startedAt) : NaN;
+  let hasActivityError = false;
   for (const act of run.activityLog || []) {
     if (act.taskId === node.id && (act.kind === "error" || act.status === "error")) {
+      const actMs = act.ts ? Date.parse(act.ts) : NaN;
+      if (Number.isFinite(nodeStartedMs) && Number.isFinite(actMs) && actMs < nodeStartedMs) {
+        continue;
+      }
+      const actClean = String(act.summary || "").trim();
+      const actPrefix = actClean.replace(/\s*\([^()]*\)$/, "");
+      if (
+        transientToolTextKeys.has(actClean) ||
+        transientToolTextKeys.has(actPrefix) ||
+        (toolsList.length > 0 &&
+          (actClean.startsWith("read_file: ") ||
+            /\((?:file does not exist|invalid line range|invalid arguments:)/i.test(actClean)) &&
+          !remainingToolErrors.some((tl) => actClean.startsWith(`${tl.name}${tl.target ? `: ${tl.target}` : ""}`.slice(0, 140))))
+      ) {
+        continue;
+      }
+      hasActivityError = true;
       pushUnique(act.summary);
     }
   }
 
-  // 4) Failed tools summary (skip harmless transient read_file probes on completed nodes)
-  for (const tl of node.tools || []) {
-    if (tl.status === "error") {
-      if (node.status === "completed" && tl.name === "read_file") {
-        continue;
-      }
-      pushUnique(`${tl.name}${tl.target ? `: ${tl.target}` : ""}`);
-    }
+  let hasToolError = false;
+  for (const tl of remainingToolErrors) {
+    hasToolError = true;
+    pushUnique(
+      `${tl.name}${tl.target ? `: ${tl.target}` : ""}${tl.errorMessage ? ` (${tl.errorMessage})` : ""}`
+    );
   }
 
   // 5) Fallback to node resultSummary/currentActivity when node ended failed/needs_coordinator
@@ -359,10 +411,16 @@ export function getNodeErrorInfo(
       ((node.status === "failed" || node.status === "needs_coordinator") &&
         hasDownstreamActiveOrDone));
 
+  const hasExecutionFailure =
+    node.status === "failed" || hasActivityError || hasToolError;
+  const issueKind: NodeIssueKind =
+    isCheckRole && !hasExecutionFailure ? "finding" : "error";
+
   return {
     errorCount: hadError ? Math.max(1, rawCount) : 0,
     errorDetails: details.slice(0, 30),
     isRecovered,
+    issueKind,
   };
 }
 
@@ -507,6 +565,58 @@ export function buildRunReportSummary(run: RunState, locale: UiLocale = "en"): R
 
 export function formatInlineReportMarkdown(run: RunState, locale: UiLocale = "en"): string {
   return formatRunReportMarkdown(run, buildRunReportSummary(run, locale), locale);
+}
+
+export function buildRunAttachmentsHtml(
+  run: RunState,
+  locale: UiLocale = "en",
+  compact: boolean = false
+): string {
+  const list = Array.isArray(run.attachments) ? run.attachments : [];
+  if (list.length === 0) return "";
+  const imgHint =
+    locale === "vi"
+      ? "Nhấn để phóng to ảnh"
+      : locale === "ja"
+      ? "クリックして画像を拡大"
+      : "Click to zoom image";
+  const fileHint =
+    locale === "vi"
+      ? "Nhấn để mở tệp đính kèm"
+      : locale === "ja"
+      ? "クリックして添付ファイルを開く"
+      : "Click to open attachment";
+
+  const itemsHtml = list
+    .map((att) => {
+      const label = att.note ? `${att.name} (${att.note})` : att.name;
+      if (att.previewDataUrl) {
+        return `<button type="button" class="h-att-img-btn${compact ? " is-compact" : ""}" data-h-preview-img="${escapeHtml(att.previewDataUrl)}" data-h-preview-alt="${escapeHtml(att.name)}" title="${escapeHtml(`${att.name} · ${imgHint}`)}">
+          <img class="h-att-thumb-img" src="${escapeHtml(att.previewDataUrl)}" alt="${escapeHtml(att.name)}" />
+          ${compact ? "" : `<span class="h-att-img-name">${escapeHtml(att.name)}</span>`}
+        </button>`;
+      }
+      const kindTag =
+        att.kind === "image"
+          ? locale === "vi"
+            ? "Ảnh"
+            : locale === "ja"
+            ? "画像"
+            : "IMG"
+          : att.kind === "folder"
+          ? locale === "vi"
+            ? "Thư mục"
+            : locale === "ja"
+            ? "フォルダ"
+            : "DIR"
+          : "";
+      return `<button type="button" class="h-att-chip" data-h-open-ws-file="${escapeHtml(att.path)}" title="${escapeHtml(`${att.path} · ${fileHint}`)}">
+        ${kindTag ? `<span class="h-att-chip-tag">${escapeHtml(kindTag)}</span>` : ""}
+        <span class="h-att-chip-name">${escapeHtml(label)}</span>
+      </button>`;
+    })
+    .join("");
+  return `<div class="h-att-strip${compact ? " is-compact" : ""}">${itemsHtml}</div>`;
 }
 
 function copyTextWithFallback(
@@ -1235,17 +1345,28 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const cmdText =
       node.currentActivity ||
       (node.dependsOn.length > 0 ? t(locale, "harnessWaitsFor", { deps: node.dependsOn.join(", ") }) : node.title || "-");
-    const errBadgeTitle =
-      locale === "vi"
-        ? `${errInfo.errorCount} lỗi/vấn đề (nhấn để xem chi tiết)`
+    const isFindingBadge = errInfo.issueKind === "finding";
+    const errBadgeTitle = isFindingBadge
+      ? locale === "vi"
+        ? `${errInfo.errorCount} phát hiện từ bước kiểm tra (nhấn để xem chi tiết)`
         : locale === "ja"
-        ? `${errInfo.errorCount} 件のエラー・問題（クリックして詳細表示）`
-        : `${errInfo.errorCount} error(s)/issue(s) (click for details)`;
+        ? `${errInfo.errorCount} 件のチェック指摘（クリックして詳細表示）`
+        : `${errInfo.errorCount} check/review finding(s) (click for details)`
+      : locale === "vi"
+      ? `${errInfo.errorCount} lỗi thực thi (nhấn để xem chi tiết)`
+      : locale === "ja"
+      ? `${errInfo.errorCount} 件の実行エラー（クリックして詳細表示）`
+      : `${errInfo.errorCount} execution error(s) (click for details)`;
+    const errBadgeCls = isFindingBadge
+      ? errInfo.isRecovered
+        ? "h-node-err-badge is-finding is-recovered"
+        : "h-node-err-badge is-finding"
+      : errInfo.isRecovered
+      ? "h-node-err-badge is-recovered"
+      : "h-node-err-badge";
     const errBadgeHtml =
-      errInfo.isRecovered && errInfo.errorCount > 0
-        ? `<span class="h-node-err-badge is-recovered" title="${escapeHtml(errBadgeTitle)}">${errInfo.errorCount}</span>`
-        : errInfo.errorCount > 0
-        ? `<span class="h-node-err-badge" title="${escapeHtml(errBadgeTitle)}">${errInfo.errorCount}</span>`
+      errInfo.errorCount > 0
+        ? `<span class="${errBadgeCls}" title="${escapeHtml(errBadgeTitle)}">${errInfo.errorCount}</span>`
         : "";
 
     const isTriageNode = node.id === "triage";
@@ -1326,16 +1447,25 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const isErrResult = effectiveLead
       ? Boolean(run.lastError) || run.stage === "FAILED"
       : !selErrInfo?.isRecovered && (selAgent.status === "failed" || selAgent.status === "needs_coordinator");
+    const isFindingOnly = selErrInfo?.issueKind === "finding";
     const errHeading = selErrInfo
-      ? locale === "vi"
-        ? `Lỗi / vấn đề đã ghi nhận (${selErrInfo.errorCount})`
+      ? isFindingOnly
+        ? locale === "vi"
+          ? `Phát hiện từ bước kiểm tra (${selErrInfo.errorCount})`
+          : locale === "ja"
+          ? `チェックで検出した指摘 (${selErrInfo.errorCount})`
+          : `Check / review findings (${selErrInfo.errorCount})`
+        : locale === "vi"
+        ? `Lỗi đã ghi nhận (${selErrInfo.errorCount})`
         : locale === "ja"
-        ? `記録されたエラー・問題 (${selErrInfo.errorCount})`
-        : `Recorded errors / issues (${selErrInfo.errorCount})`
+        ? `記録されたエラー (${selErrInfo.errorCount})`
+        : `Recorded errors (${selErrInfo.errorCount})`
       : "";
     const recoveredTag = selErrInfo?.isRecovered
       ? `<span class="h-insp-err-tag">${escapeHtml(
-          locale === "vi" ? "Đã vượt qua" : locale === "ja" ? "解消済" : "Recovered"
+          isFindingOnly
+            ? locale === "vi" ? "Đã xử lý" : locale === "ja" ? "対応済" : "Resolved"
+            : locale === "vi" ? "Đã vượt qua" : locale === "ja" ? "解消済" : "Recovered"
         )}</span>`
       : "";
     const hasErrors = Boolean(selErrInfo && selErrInfo.errorDetails.length > 0);
@@ -1352,12 +1482,17 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     if (activeTab === "tools" && toolsCount === 0) activeTab = "io";
 
     const detailLbl = locale === "vi" ? "Chi tiết" : locale === "ja" ? "詳細" : "Details";
-    const errTabLbl =
-      locale === "vi"
-        ? `Lỗi (${selErrInfo?.errorCount ?? 0})`
+    const errTabLbl = isFindingOnly
+      ? locale === "vi"
+        ? `Phát hiện (${selErrInfo?.errorCount ?? 0})`
         : locale === "ja"
-        ? `エラー (${selErrInfo?.errorCount ?? 0})`
-        : `Errors (${selErrInfo?.errorCount ?? 0})`;
+        ? `指摘 (${selErrInfo?.errorCount ?? 0})`
+        : `Findings (${selErrInfo?.errorCount ?? 0})`
+      : locale === "vi"
+      ? `Lỗi (${selErrInfo?.errorCount ?? 0})`
+      : locale === "ja"
+      ? `エラー (${selErrInfo?.errorCount ?? 0})`
+      : `Errors (${selErrInfo?.errorCount ?? 0})`;
     const toolsTabLbl =
       locale === "vi"
         ? `Tool (${toolsCount})`
@@ -1393,7 +1528,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
           .map((tl) => {
             const cls = tl.status === "done" ? "ok" : tl.status === "error" ? "err" : "run";
             const sym = tl.status === "done" ? "✓" : tl.status === "error" ? "✕" : "●";
-            const label = `${tl.name}${tl.target ? `: ${tl.target}` : ""}${tl.durationSec !== undefined ? ` (${tl.durationSec}s)` : ""}`;
+            const label = `${tl.name}${tl.target ? `: ${tl.target}` : ""}${tl.durationSec !== undefined ? ` (${tl.durationSec}s)` : ""}${tl.errorMessage ? ` — ${tl.errorMessage}` : ""}`;
             return `<div class="h-insp-tool"><span class="t-${cls}">${sym}</span> <span class="h-insp-tool-txt">${escapeHtml(label)}</span></div>`;
           })
           .join("")
@@ -1435,7 +1570,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
 
     const tabBodyHtml =
       activeTab === "errors" && hasErrors && selErrInfo
-        ? `<div class="h-insp-errors${selErrInfo.isRecovered ? " is-recovered" : ""}">
+        ? `<div class="h-insp-errors${isFindingOnly ? " is-finding" : ""}${selErrInfo.isRecovered ? " is-recovered" : ""}">
             <div class="h-insp-err-head">
               <span>${escapeHtml(errHeading)}</span>
               ${recoveredTag}
@@ -1451,6 +1586,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
             <div class="h-io-cell">
               <div class="h-io-lbl is-in">${escapeHtml(t(locale, "harnessInspDirective"))}</div>
               <div class="h-io-val" title="${escapeHtml(directiveText)}">${escapeHtml(directiveText)}</div>
+              ${effectiveLead ? buildRunAttachmentsHtml(run, locale, false) : ""}
             </div>
             <div class="h-io-cell">
               <div class="h-io-lbl ${isErrResult ? "is-err" : "is-out"}">${escapeHtml(t(locale, "harnessInspResult"))}</div>
@@ -1475,7 +1611,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         <div class="h-insp-tabbar" role="tablist">
           <div class="h-insp-tabs">
             <button type="button" role="tab" aria-selected="${activeTab === "io"}" class="h-insp-tab${activeTab === "io" ? " is-active" : ""}" data-h-insp-tab="io">${escapeHtml(detailLbl)}</button>
-            ${hasErrors && selErrInfo ? `<button type="button" role="tab" aria-selected="${activeTab === "errors"}" class="h-insp-tab ${selErrInfo.isRecovered ? "is-err-recovered" : "is-err"}${activeTab === "errors" ? " is-active" : ""}" data-h-insp-tab="errors">${escapeHtml(errTabLbl)}</button>` : ""}
+            ${hasErrors && selErrInfo ? `<button type="button" role="tab" aria-selected="${activeTab === "errors"}" class="h-insp-tab ${isFindingOnly ? "is-finding" : "is-err"}${activeTab === "errors" ? " is-active" : ""}" data-h-insp-tab="errors">${escapeHtml(errTabLbl)}</button>` : ""}
             ${toolsCount > 0 ? `<button type="button" role="tab" aria-selected="${activeTab === "tools"}" class="h-insp-tab${activeTab === "tools" ? " is-active" : ""}" data-h-insp-tab="tools">${escapeHtml(toolsTabLbl)}</button>` : ""}
           </div>
           <div class="h-artifacts">
@@ -1484,6 +1620,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
             ${run.specHash ? `<button type="button" class="h-chip-link" data-h-open-file="briefing.md" data-h-run-id="${escapeHtml(run.runId)}">briefing</button>` : ""}
             <button type="button" class="h-chip-link" data-h-open-file="ledger.md" data-h-run-id="${escapeHtml(run.runId)}">ledger</button>
             ${run.finalReport?.markdownPath ? `<button type="button" class="h-chip-link" data-h-open-file="report.md" data-h-run-id="${escapeHtml(run.runId)}">report</button>` : ""}
+            <button type="button" class="h-chip-link" data-h-open-file="debug.md" data-h-run-id="${escapeHtml(run.runId)}">debug</button>
             ${touchedBadgeHtml}
           </div>
         </div>
@@ -1491,10 +1628,49 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
       </div>`;
   }
 
+  function formatTaskStatusLabel(status: string, locale: UiLocale): string {
+    if (locale === "vi") {
+      switch (status) {
+        case "completed":
+          return "Hoàn thành";
+        case "failed":
+        case "blocked":
+          return "Thất bại";
+        case "running":
+          return "Đang chạy";
+        case "needs_coordinator":
+          return "Chờ điều phối";
+        case "rolled_back":
+          return "Đã hoàn tác";
+        default:
+          return "Chờ xử lý";
+      }
+    }
+    if (locale === "ja") {
+      switch (status) {
+        case "completed":
+          return "完了";
+        case "failed":
+        case "blocked":
+          return "失敗";
+        case "running":
+          return "実行中";
+        case "needs_coordinator":
+          return "調整待ち";
+        case "rolled_back":
+          return "ロールバック済";
+        default:
+          return "待機中";
+      }
+    }
+    return status;
+  }
+
   function buildReportViewHtml(run: RunState, locale: UiLocale, running: boolean): string {
     const rep = buildRunReportSummary(run, locale);
     const durLabel = formatElapsedMs(computeRunElapsedMs(run, running));
     const copyLabel = locale === "ja" ? "コピー" : "Copy";
+    const openFileBtnLabel = locale === "vi" ? "Mở file" : locale === "ja" ? "開く" : "Open file";
     const statusLabel =
       rep.outcome === "completed"
         ? locale === "vi" ? "Hoàn thành" : locale === "ja" ? "完了" : "Completed"
@@ -1505,39 +1681,71 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         : rep.outcome === "waiting_user"
         ? locale === "vi" ? "Chờ xác nhận" : locale === "ja" ? "確認待ち" : "Waiting"
         : locale === "vi" ? "Tạm dừng" : locale === "ja" ? "一時停止" : "Paused";
-    const secAnalysis = locale === "vi" ? "Tổng quan & Nguyên nhân / Phân tích" : locale === "ja" ? "概要・分析・原因" : "Overview & Analysis / Root Cause";
-    const secAccept = locale === "vi" ? "Kết luận nghiệm thu" : locale === "ja" ? "最終受入判定" : "Final Acceptance";
+    const secConclusion =
+      rep.outcome === "completed"
+        ? locale === "vi"
+          ? "Kết luận & Kết quả chính"
+          : locale === "ja"
+          ? "結論・主な結果"
+          : "Conclusion & Key Outcomes"
+        : locale === "vi"
+        ? "Nguyên nhân dừng & Kết quả hiện tại"
+        : locale === "ja"
+        ? "停止理由・現状"
+        : "Stop Reason & Current State";
+    const secRequest = locale === "vi" ? "Yêu cầu & Đính kèm" : locale === "ja" ? "依頼・添付" : "Request & Attachments";
+    const reportAttHtml = buildRunAttachmentsHtml(run, locale, false);
+    const secExcerpt = locale === "vi" ? "Nội dung báo cáo chi tiết" : locale === "ja" ? "成果物レポート抜粋" : "Detailed Deliverable Preview";
     const secWork = locale === "vi" ? "Công việc đã thực hiện" : locale === "ja" ? "実施内容" : "Work Completed";
     const secFiles = locale === "vi" ? "File đã thay đổi" : locale === "ja" ? "変更ファイル" : "Changed Files";
     const secVerify = locale === "vi" ? "Kết quả kiểm chứng" : locale === "ja" ? "検証結果" : "Verification";
+    const secScope = locale === "vi" ? "Phạm vi & Yêu cầu đã phân tích" : locale === "ja" ? "分析された範囲と目標" : "Analyzed Scope & Goals";
     const secNotes = locale === "vi" ? "Lưu ý / Rủi ro / Vấn đề" : locale === "ja" ? "リスク・課題・メモ" : "Risks, Issues & Notes";
+
+    const renderClickableFileChips = (files: string[]) =>
+      files
+        .map(
+          (f) =>
+            `<button type="button" class="h-report-file is-link" data-h-open-ws-file="${escapeHtml(f)}" title="${escapeHtml(f)}">${escapeHtml(f)}</button>`
+        )
+        .join("");
 
     return `
       <div class="h-report-wrap">
         <div class="h-report-head">
           <span class="h-report-pill is-${escapeHtml(rep.outcome)}">${escapeHtml(statusLabel)}</span>
           <span class="h-report-meta">${escapeHtml(`${durLabel} · ${formatShortTokens(run.usage.totalTokens)} tok`)}</span>
+          ${rep.triageLabel ? `<span class="h-report-kind" title="${escapeHtml(rep.triageLabel)}">${escapeHtml(rep.triageLabel)}</span>` : ""}
           <div class="h-insp-btns">
             <button type="button" class="h-insp-btn" data-h-copy-report>${escapeHtml(copyLabel)}</button>
             ${rep.markdownPath ? `<button type="button" class="h-insp-btn" data-h-open-file="report.md" data-h-run-id="${escapeHtml(run.runId)}">report.md</button>` : ""}
+            <button type="button" class="h-insp-btn" data-h-open-file="debug.md" data-h-run-id="${escapeHtml(run.runId)}" title="${escapeHtml(locale === "vi" ? "Mở file log debug tổng hợp (debug.md)" : locale === "ja" ? "デバッグログ (debug.md) を開く" : "Open single-file debug log (debug.md)")}">debug.md</button>
           </div>
         </div>
         <div class="h-report-body">
-          <div class="h-report-headline">${escapeHtml(rep.headline)}</div>
+          <div class="h-report-callout is-${escapeHtml(rep.outcome)}">
+            <div class="h-report-sec-title">${escapeHtml(secConclusion)}</div>
+            <div class="h-report-headline">${escapeHtml(rep.headline)}</div>
+            ${rep.executiveSummary ? `<div class="h-report-text">${escapeHtml(rep.executiveSummary)}</div>` : ""}
+            ${rep.intentCheck ? `<div class="h-report-sub">${escapeHtml(`Intent: ${rep.intentCheck}`)}</div>` : ""}
+          </div>
           ${
-            rep.rootCauseOrAnalysis
+            run.originalRequest || reportAttHtml
               ? `<section class="h-report-sec">
-                  <div class="h-report-sec-title">${escapeHtml(secAnalysis)}</div>
-                  <div class="h-report-text">${escapeHtml(rep.rootCauseOrAnalysis)}</div>
+                  <div class="h-report-sec-title">${escapeHtml(secRequest)}</div>
+                  ${run.originalRequest ? `<div class="h-report-text">${escapeHtml(run.originalRequest)}</div>` : ""}
+                  ${reportAttHtml}
                 </section>`
               : ""
           }
           ${
-            rep.acceptanceSummary || rep.intentCheck
+            rep.deliverableExcerpt?.preview
               ? `<section class="h-report-sec">
-                  <div class="h-report-sec-title">${escapeHtml(secAccept)}</div>
-                  ${rep.acceptanceSummary ? `<div class="h-report-text">${escapeHtml(rep.acceptanceSummary)}</div>` : ""}
-                  ${rep.intentCheck ? `<div class="h-report-sub">${escapeHtml(`Intent: ${rep.intentCheck}`)}</div>` : ""}
+                  <div class="h-report-sec-head">
+                    <span class="h-report-sec-title">${escapeHtml(secExcerpt)} · ${escapeHtml(rep.deliverableExcerpt.file)}</span>
+                    <button type="button" class="h-insp-btn" data-h-open-ws-file="${escapeHtml(rep.deliverableExcerpt.file)}">${escapeHtml(openFileBtnLabel)}</button>
+                  </div>
+                  <div class="h-report-excerpt">${escapeHtml(rep.deliverableExcerpt.preview)}</div>
                 </section>`
               : ""
           }
@@ -1552,11 +1760,11 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
                         <div class="h-report-task-head">
                           <span class="h-node-tag">${escapeHtml(w.taskId)}</span>
                           <span class="h-report-task-title">${escapeHtml(w.title)}</span>
-                          <span class="h-report-task-st">${escapeHtml(w.status)}</span>
+                          <span class="h-report-task-st">${escapeHtml(formatTaskStatusLabel(w.status, locale))}</span>
                         </div>
                         ${w.summary ? `<div class="h-report-text">${escapeHtml(w.summary)}</div>` : ""}
                         ${w.error ? `<div class="h-report-err">${escapeHtml(w.error)}</div>` : ""}
-                        ${w.changedFiles.length > 0 ? `<div class="h-report-task-files">${escapeHtml(w.changedFiles.join(", "))}</div>` : ""}
+                        ${w.changedFiles.length > 0 ? `<div class="h-report-files">${renderClickableFileChips(w.changedFiles)}</div>` : ""}
                       </div>`
                     )
                     .join("")}</div>`
@@ -1567,7 +1775,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
             ${
               rep.changedFiles.length === 0
                 ? `<div class="h-insp-empty">-</div>`
-                : `<div class="h-report-files">${rep.changedFiles.map((f) => `<span class="h-report-file">${escapeHtml(f)}</span>`).join("")}</div>`
+                : `<div class="h-report-files">${renderClickableFileChips(rep.changedFiles)}</div>`
             }
           </section>
           <section class="h-report-sec">
@@ -1589,6 +1797,21 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
                 : ""
             }
           </section>
+          ${
+            rep.rootCauseOrAnalysis || (rep.scopeGoals && rep.scopeGoals.length > 0)
+              ? `<details class="h-report-sec h-report-scope-details">
+                  <summary class="h-report-sec-title h-report-sec-summary">${escapeHtml(secScope)}</summary>
+                  <div class="h-report-scope-body">
+                    ${rep.rootCauseOrAnalysis ? `<div class="h-report-sub">${escapeHtml(rep.rootCauseOrAnalysis)}</div>` : ""}
+                    ${
+                      rep.scopeGoals && rep.scopeGoals.length > 0
+                        ? `<div class="h-report-notes">${rep.scopeGoals.map((g) => `<div class="h-report-sub">• ${escapeHtml(g)}</div>`).join("")}</div>`
+                        : ""
+                    }
+                  </div>
+                </details>`
+              : ""
+          }
           ${
             rep.issuesAndNotes.length > 0
               ? `<section class="h-report-sec">
@@ -1649,6 +1872,7 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
                 `<button type="button" class="h-c-pill${f.isLead ? " is-lead" : ""}${consoleFilter === f.key ? " is-active" : ""}" data-h-cf="${escapeHtml(f.key)}">${escapeHtml(f.label)}</button>`
             )
             .join("")}
+          <button type="button" class="h-insp-btn h-insp-copy-btn" data-h-open-file="debug.md" data-h-run-id="${escapeHtml(run.runId)}">debug.md</button>
         </div>
         <div class="h-console-stream" id="hConsoleStream">
           ${
@@ -1982,13 +2206,22 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
     const bodyHtml = `
         ${buildPipelineStripHtml(run, locale)}
         ${
-          run.originalRequest
+          run.originalRequest || (run.attachments && run.attachments.length > 0)
             ? `<div class="h-prompt-strip${promptOpen ? " is-open" : ""}">
-                <button type="button" class="h-prompt-btn" data-h-toggle-prompt>
-                  <span class="h-prompt-lbl">${escapeHtml(reqLabel)}:</span>
-                  <span class="h-prompt-txt">${escapeHtml(run.originalRequest)}</span>
-                  <span class="h-prompt-chev">${SVG.chev}</span>
-                </button>
+                ${
+                  run.originalRequest
+                    ? `<button type="button" class="h-prompt-btn" data-h-toggle-prompt>
+                        <span class="h-prompt-lbl">${escapeHtml(reqLabel)}:</span>
+                        <span class="h-prompt-txt">${escapeHtml(run.originalRequest)}</span>
+                        <span class="h-prompt-chev">${SVG.chev}</span>
+                      </button>`
+                    : ""
+                }
+                ${
+                  run.attachments && run.attachments.length > 0
+                    ? `<div class="h-prompt-attachments">${buildRunAttachmentsHtml(run, locale, !promptOpen)}</div>`
+                    : ""
+                }
               </div>`
             : ""
         }
@@ -2030,7 +2263,11 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
                   ${tiers
                     .map((row) => {
                       const cls = row.length === 1 ? "is-center" : row.length === 2 ? "is-two" : "is-multi";
-                      const waveLbl = row[0]?.waveLabel;
+                      const rawWaveLbl = row[0]?.waveLabel;
+                      const waveLbl =
+                        locale === "vi" && rawWaveLbl
+                          ? rawWaveLbl.replace(/^Phản biện/i, "Kiểm tra thiết kế")
+                          : rawWaveLbl;
                       return `<div class="h-tier-group">${waveLbl ? `<div class="h-tier-label">${escapeHtml(waveLbl)}</div>` : ""}<div class="h-tier-row ${cls}">${row.map((n) => buildAgentNodeHtml(run, n, locale)).join("")}</div></div>`;
                     })
                     .join("")}
@@ -2213,6 +2450,22 @@ export function createHarnessPanelController(deps: HarnessInlineDeps) {
         const runId = b.dataset.hRunId;
         if (file && runId) {
           deps.post({ type: "orchestratorOpenArtifact", runId, file });
+        }
+      })
+    );
+    host.querySelectorAll<HTMLButtonElement>("[data-h-open-ws-file]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const wsFile = b.dataset.hOpenWsFile;
+        if (wsFile) {
+          deps.post({ type: "openFile", path: wsFile });
+        }
+      })
+    );
+    host.querySelectorAll<HTMLButtonElement>("[data-h-preview-img]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const src = b.dataset.hPreviewImg;
+        if (src) {
+          deps.onOpenImage?.(src, b.dataset.hPreviewAlt);
         }
       })
     );

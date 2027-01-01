@@ -45,6 +45,7 @@ describe("replyLanguage", () => {
 
     const viRes = applyReplyLanguageToPromptText("Explain", "vi");
     assert.match(viRes, /tiếng Việt/);
+    assert.match(viRes, /có dấu Unicode/);
     assert.ok(viRes.endsWith("Explain"));
 
     const customRes = applyReplyLanguageToPromptText("Hi", "custom", "韓国語で簡潔に回答");

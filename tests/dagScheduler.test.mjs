@@ -2262,8 +2262,12 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
     try {
       const sched = new DagScheduler({
         workspaceRoot: ws,
-        callbacks: { getLocale: () => "vi" },
+        callbacks: {
+          getLocale: () => "vi",
+          getReplyLanguageSettings: () => ({ mode: "vi", custom: "" }),
+        },
       });
+      assert.match(sched.languageRuleBlock(), /tiếng Việt có dấu Unicode đầy đủ/);
       const stOk = makeBaseRunState(ws, "run-rep-ok");
       stOk.stage = "COMPLETED";
       stOk.originalRequest = "Toi uu 3D viewer";
@@ -2290,7 +2294,10 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
         sharedFiles: [],
         openQuestions: [],
       };
-      stOk.touchedFiles = ["CPacker/app/components/load_viewer_3d.tsx"];
+      const aiDocRel = "AI/RESEARCH_PALLET.md";
+      fs.mkdirSync(path.join(ws, "AI"), { recursive: true });
+      fs.writeFileSync(path.join(ws, aiDocRel), "# Kết quả phân tích\n\n- Nguyên nhân chính do `Fragile=true`.\n", "utf8");
+      stOk.touchedFiles = ["CPacker/app/components/load_viewer_3d.tsx", aiDocRel];
       stOk.acceptanceSummary = "Tat ca tieu chi hieu nang da dat";
       stOk.acceptanceIntentCheck = "Dung yeu cau toi uu lag";
       stOk.tasks = [
@@ -2320,10 +2327,13 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
 
       const repOk = buildRunFinalReport(stOk, "vi");
       assert.equal(repOk.outcome, "completed");
-      assert.equal(repOk.changedFiles.length, 1);
+      assert.equal(repOk.changedFiles.length, 2);
       assert.equal(repOk.verification.passed, 1);
       assert.equal(repOk.workDone[0].summary, "Da thay 500 Mesh bang InstancedMesh");
       assert.ok(repOk.rootCauseOrAnalysis.includes("InstancedMesh"));
+      assert.ok(repOk.triageLabel && !repOk.triageLabel.includes("standard_flow"));
+      assert.match(repOk.executiveSummary || "", /Tat ca tieu chi hieu nang da dat/);
+      assert.deepEqual(repOk.scopeGoals, ["Giam draw calls"]);
       assert.ok(repOk.issuesAndNotes.some((n) => n.includes("GPU")));
       assert.equal(repOk.markdownPath, undefined);
 
@@ -2337,18 +2347,203 @@ describe("DagScheduler fixes (resume review rounds & reverse rollback)", () => {
       assert.equal(fs.existsSync(savedMdPath), true);
       assert.ok(stOk.finalReport);
       assert.equal(stOk.finalReport.markdownPath, "report.md");
+      assert.equal(stOk.finalReport.deliverableExcerpt?.file, aiDocRel);
+      assert.match(stOk.finalReport.deliverableExcerpt?.preview || "", /Fragile=true/);
       assert.match(fs.readFileSync(savedMdPath, "utf8"), /CPacker\/app\/components\/load_viewer_3d\.tsx/);
       sched.reconcileStateForContinue(stOk);
       assert.equal(stOk.finalReport, undefined);
 
-      // Failed run captures root cause in headline and rootCauseOrAnalysis
+      // Failed run captures root cause in headline and executiveSummary
       const stFail = makeBaseRunState(ws, "run-rep-fail");
       stFail.stage = "FAILED";
       stFail.lastError = "T1: ENOENT package.json";
       const repFail = buildRunFinalReport(stFail, "vi");
       assert.equal(repFail.outcome, "failed");
       assert.match(repFail.headline, /ENOENT/);
-      assert.match(repFail.rootCauseOrAnalysis || "", /ENOENT/);
+      assert.match(repFail.executiveSummary || "", /ENOENT/);
+
+      // Single-file debug.md export captures metadata, failed AC cmd, escalations, ledger, and excludes base64 images
+      const { buildDebugLogMarkdown } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+      stFail.attachments = [
+        {
+          kind: "image",
+          name: "shot.png",
+          path: ".agy-run/run-rep-fail/attachments/01-shot.png",
+          previewDataUrl: "data:image/png;base64,SUPER_SECRET_BASE64_BLOB",
+        },
+      ];
+      stFail.spec = {
+        ...stOk.spec,
+        runId: stFail.runId,
+        requirements: [
+          {
+            id: "R1",
+            text: "Build passes",
+            priority: "must",
+            changeLocations: [{ path: "a.ts", kind: "modify" }],
+            acceptance: [{ id: "AC-FAIL", how: "command", check: "npm run build", expect: "exit 0" }],
+          },
+        ],
+      };
+      stFail.evidence = [
+        { acId: "AC-FAIL", requirementId: "R1", how: "command", passed: false, exitCode: 1, outputSummary: "BUILD_ERR_TOKEN", checkedAt: "" },
+      ];
+      stFail.agents = [
+        {
+          id: "T1",
+          role: "worker",
+          title: "Fix",
+          waveIndex: 0,
+          status: "failed",
+          dependsOn: [],
+          ownedPaths: ["a.ts"],
+          tokens: 555,
+          tools: [{ key: "k1", name: "run_command", target: "npm run build", status: "error" }],
+          errorDetails: ["ENOENT package.json"],
+          errorCount: 1,
+        },
+      ];
+      stFail.escalations = [
+        {
+          id: "esc-1",
+          runId: stFail.runId,
+          taskId: "T1",
+          kind: "rule_violation",
+          title: "Blocked",
+          message: "Missing file",
+          options: ["Resume"],
+          createdAt: new Date().toISOString(),
+        },
+      ];
+      const failDir = sched.getRunDir(stFail.runId);
+      fs.mkdirSync(failDir, { recursive: true });
+      fs.writeFileSync(path.join(failDir, "ledger.md"), "- [2026-12-31] LEDGER_SAMPLE_LINE\n", "utf8");
+      fs.writeFileSync(sched.getStatePath(stFail.runId), JSON.stringify(stFail, null, 2), "utf8");
+
+      const exportedPath = sched.exportDebugLog(stFail.runId);
+      assert.ok(exportedPath && fs.existsSync(exportedPath));
+      const debugText = fs.readFileSync(exportedPath, "utf8");
+      assert.match(debugText, /## 1\. Environment & Run Metadata/);
+      assert.match(debugText, /\| T1 \| worker \| failed \|/);
+      assert.match(debugText, /npm run build/);
+      assert.match(debugText, /BUILD_ERR_TOKEN/);
+      assert.match(debugText, /esc-1/);
+      assert.match(debugText, /LEDGER_SAMPLE_LINE/);
+      assert.doesNotMatch(debugText, /SUPER_SECRET_BASE64_BLOB/);
+
+      const directMd = buildDebugLogMarkdown(stFail, { extensionVersion: "0.1.1", ledgerText: "L1" });
+      assert.match(directMd, /extensionVersion: `0\.1\.1`/);
+      assert.doesNotMatch(directMd, /SUPER_SECRET_BASE64_BLOB/);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("extends inactivity watchdog while run_command is active and names active tool on timeout", async () => {
+    const {
+      computeEffectiveInactivityTimeoutMs,
+      formatWatchdogTimeoutMessage,
+    } = await loadBundledModule("src/orchestrator/workerRunner.ts");
+
+    const baseMs = 180_000;
+    const activeToolMs = 600_000;
+    assert.equal(computeEffectiveInactivityTimeoutMs(baseMs, activeToolMs, new Map()), baseMs);
+
+    const readMap = new Map([["1", { name: "read_file", label: "a.ts" }]]);
+    assert.equal(computeEffectiveInactivityTimeoutMs(baseMs, activeToolMs, readMap), baseMs);
+
+    const cmdMap = new Map([
+      ["2", { name: "run_command", label: "dotnet run -- selftest" }],
+    ]);
+    assert.equal(computeEffectiveInactivityTimeoutMs(baseMs, activeToolMs, cmdMap), activeToolMs);
+    // Never shrinks below base inactivityMs even if activeToolMs is smaller
+    assert.equal(computeEffectiveInactivityTimeoutMs(baseMs, 60_000, cmdMap), baseMs);
+
+    assert.equal(
+      formatWatchdogTimeoutMessage("task-1", "inactivity", 180, new Map()),
+      "Worker 'task-1' exceeded inactivity watchdog (180s)."
+    );
+    assert.equal(
+      formatWatchdogTimeoutMessage("task-1", "inactivity", 600, cmdMap),
+      "Worker 'task-1' exceeded inactivity watchdog (600s) while running run_command: dotnet run -- selftest."
+    );
+    assert.equal(
+      formatWatchdogTimeoutMessage("task-1", "max_runtime", 900, readMap),
+      "Worker 'task-1' exceeded max runtime (900s) while running read_file: a.ts."
+    );
+  });
+
+  it("clears stale node errors on requeue and preserves tool error suffix in activityLog", async () => {
+    const { DagScheduler } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-requeue-err-"));
+    try {
+      const sched = new DagScheduler({ workspaceRoot: ws });
+      const st = makeBaseRunState(ws, "run-requeue-err");
+      st.stage = "FAILED";
+      st.tasks = [
+        {
+          task: {
+            id: "task-1",
+            title: "Fix",
+            role: "worker",
+            requirementIds: ["R1"],
+            dependsOn: [],
+            ownedPaths: ["a.cs"],
+            forbiddenPaths: [],
+            brief: "fix",
+          },
+          waveIndex: 0,
+          status: "failed",
+          attempts: 2,
+          lastError: "exceeded inactivity watchdog (180s)",
+          changedFiles: [],
+          tokensUsed: 100,
+        },
+      ];
+      st.agents = [
+        {
+          id: "task-1",
+          role: "worker",
+          title: "Fix",
+          waveIndex: 0,
+          status: "failed",
+          dependsOn: [],
+          ownedPaths: ["a.cs"],
+          tokens: 100,
+          tools: [],
+          errorCount: 2,
+          errorDetails: ["exceeded inactivity watchdog (180s)"],
+        },
+      ];
+      st.activityLog = [
+        { ts: "2026-12-31T09:00:00Z", taskId: "task-1", kind: "error", status: "error", summary: "old error" },
+        { ts: "2026-12-31T09:01:00Z", taskId: "task-2", kind: "tool", status: "done", summary: "keep other task" },
+      ];
+
+      // Preserve errorMessage suffix when summary is >160 chars
+      const handler = sched.createWorkerEventHandler(st, "task-1");
+      handler({
+        event: "step_update",
+        step_update: {
+          step_index: 99,
+          step_type: "tool",
+          tool_name: "run_command",
+          state: "ERROR",
+          tool_info: {
+            parameters: { CommandLine: "Select-String " + "x".repeat(160) },
+            error: { message: "invalid arguments: missing property WaitMsBeforeAsync" },
+          },
+        },
+      });
+      const errLog = st.activityLog.find((e) => e.taskId === "task-1" && e.summary.includes("Select-String"));
+      assert.ok(errLog && errLog.summary.includes("(invalid arguments: missing property WaitMsBeforeAsync)"));
+
+      // Requeue clears prior errorDetails/errorCount and task-1 error entries in activityLog
+      sched.reconcileStateForContinue(st);
+      assert.equal(st.agents[0].errorDetails, undefined);
+      assert.equal(st.agents[0].errorCount, undefined);
+      assert.equal(st.activityLog.some((e) => e.taskId === "task-1" && e.kind === "error"), false);
+      assert.equal(st.activityLog.some((e) => e.taskId === "task-2"), true);
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }

@@ -17,6 +17,7 @@ export interface WorkerInvocationOptions {
   resumeConversationId?: string;
   jsonSchema?: Record<string, unknown>;
   inactivityTimeoutMs?: number;
+  activeToolTimeoutMs?: number;
   maxWallTimeMs?: number;
   printTimeoutSeconds?: number;
   onEvent?: (event: Record<string, unknown>) => void;
@@ -130,6 +131,40 @@ export function prepareCliPromptArg(
   const promptFile = path.join(reportsDir, `${safeTaskId}.prompt.md`);
   fs.writeFileSync(promptFile, prompt, "utf8");
   return `Read and execute the complete task instructions in '${promptFile}' using read_file immediately (do NOT summarize them back). Execute the task directly and return the requested output.`;
+}
+
+export interface ActiveToolInfo {
+  name: string;
+  label: string;
+}
+
+export function computeEffectiveInactivityTimeoutMs(
+  inactivityMs: number,
+  activeToolTimeoutMs: number,
+  activeTools: ReadonlyMap<string, ActiveToolInfo>
+): number {
+  for (const tool of activeTools.values()) {
+    if (tool.name === "run_command") {
+      return Math.max(inactivityMs, activeToolTimeoutMs);
+    }
+  }
+  return inactivityMs;
+}
+
+export function formatWatchdogTimeoutMessage(
+  taskId: string,
+  kind: "inactivity" | "max_runtime",
+  timeoutSec: number,
+  activeTools: ReadonlyMap<string, ActiveToolInfo>
+): string {
+  const base =
+    kind === "max_runtime"
+      ? `Worker '${taskId}' exceeded max runtime (${timeoutSec}s).`
+      : `Worker '${taskId}' exceeded inactivity watchdog (${timeoutSec}s).`;
+  if (activeTools.size === 0) return base;
+  const latest = Array.from(activeTools.values())[activeTools.size - 1];
+  const detail = latest.label ? `${latest.name}: ${latest.label}` : latest.name;
+  return `${base.slice(0, -1)} while running ${detail}.`;
 }
 
 /**
@@ -295,6 +330,9 @@ export class WorkerRunner {
 
     const inactivityMs = options.inactivityTimeoutMs ?? 3 * 60 * 1000;
     const maxWallTimeMs = options.maxWallTimeMs ?? 8 * 60 * 1000;
+    const activeToolTimeoutMs =
+      options.activeToolTimeoutMs ?? Math.min(maxWallTimeMs, Math.max(inactivityMs, 10 * 60 * 1000));
+    const activeTools = new Map<string, ActiveToolInfo>();
     let startedAtMs = Date.now();
     let lastTickAt = Date.now();
     const watchdog = setInterval(() => {
@@ -309,15 +347,30 @@ export class WorkerRunner {
       }
       if (now - startedAtMs > maxWallTimeMs) {
         timedOut = true;
-        errorMsg = `Worker '${options.taskId}' exceeded max runtime (${Math.round(maxWallTimeMs / 1000)}s).`;
+        errorMsg = formatWatchdogTimeoutMessage(
+          options.taskId,
+          "max_runtime",
+          Math.round(maxWallTimeMs / 1000),
+          activeTools
+        );
         if (child.pid) {
           void killProcessTree(child.pid);
         }
         return;
       }
-      if (now - lastActivityAt > inactivityMs) {
+      const effectiveInactivityMs = computeEffectiveInactivityTimeoutMs(
+        inactivityMs,
+        activeToolTimeoutMs,
+        activeTools
+      );
+      if (now - lastActivityAt > effectiveInactivityMs) {
         timedOut = true;
-        errorMsg = `Worker '${options.taskId}' exceeded inactivity watchdog (${Math.round(inactivityMs / 1000)}s).`;
+        errorMsg = formatWatchdogTimeoutMessage(
+          options.taskId,
+          "inactivity",
+          Math.round(effectiveInactivityMs / 1000),
+          activeTools
+        );
         if (child.pid) {
           void killProcessTree(child.pid);
         }
@@ -335,22 +388,41 @@ export class WorkerRunner {
         if (ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object") {
           const su = ev.step_update as Record<string, unknown>;
           if (su.step_type === "tool") {
+            const toolInfo =
+              su.tool_info && typeof su.tool_info === "object"
+                ? (su.tool_info as Record<string, unknown>)
+                : null;
+            const stepKey =
+              su.step_index !== undefined ? String(su.step_index) : String(su.tool_name || "tool");
+            if (su.state === "ACTIVE") {
+              const params =
+                toolInfo?.parameters && typeof toolInfo.parameters === "object"
+                  ? (toolInfo.parameters as Record<string, unknown>)
+                  : null;
+              const rawLabel =
+                params?.CommandLine ?? params?.command ?? params?.Path ?? params?.path ?? "";
+              const label =
+                typeof rawLabel === "string"
+                  ? rawLabel.replace(/\s+/g, " ").trim().slice(0, 140)
+                  : "";
+              activeTools.set(stepKey, {
+                name: String(su.tool_name || "tool"),
+                label,
+              });
+            } else if (su.state === "DONE" || su.state === "ERROR") {
+              activeTools.delete(stepKey);
+            }
             const isGuardedTool =
               su.tool_name === "run_command" ||
               su.tool_name === "write_file" ||
               su.tool_name === "edit_file";
             if (isGuardedTool) {
-              const toolInfo =
-                su.tool_info && typeof su.tool_info === "object"
-                  ? (su.tool_info as Record<string, unknown>)
-                  : null;
               const outputText = typeof toolInfo?.output === "string" ? toolInfo.output : "";
               const exitedNonZero =
                 su.tool_name === "run_command" &&
                 su.state === "DONE" &&
                 /Command exited with code (?!0\b)-?\d+/i.test(outputText);
               if (su.state === "ERROR" || exitedNonZero) {
-                const stepKey = su.step_index !== undefined ? String(su.step_index) : "";
                 if (!stepKey || !countedErrorSteps.has(stepKey)) {
                   if (stepKey) countedErrorSteps.add(stepKey);
                   consecutiveRunErrors++;

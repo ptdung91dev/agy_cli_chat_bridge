@@ -640,7 +640,7 @@ const VI: Record<UiMessageKey, string> = {
   harnessCoordFailed: "Tạm dừng do gặp lỗi.",
   harnessCoordWorking: "Đang điều phối: {detail}",
   harnessRoleSpecWriter: "Phân tích · Thiết kế",
-  harnessRoleSpecReviewer: "Phản biện thiết kế",
+  harnessRoleSpecReviewer: "Kiểm tra thiết kế",
   harnessRolePlanner: "Lên kế hoạch",
   harnessRoleWorker: "Dev · Lập trình",
   harnessRoleTester: "QA · Kiểm thử",
@@ -838,7 +838,7 @@ const VI: Record<UiMessageKey, string> = {
           <div class="manual-card">
             <h3>Team AI</h3>
             <ul class="manual-list">
-              <li>Tự động điều phối tác vụ dài (Phân tích · Thiết kế → Phản biện thiết kế → Lên kế hoạch → Dev song song → Review code → Nghiệm thu) trên cùng một working tree.</li>
+              <li>Tự động điều phối tác vụ dài (Phân tích · Thiết kế → Kiểm tra thiết kế → Lên kế hoạch → Dev song song → Review code → Nghiệm thu) trên cùng một working tree.</li>
               <li>Dùng khóa file độc quyền (lease), <code>PreToolUse</code> hook guard, Resource Governor và nút Dừng tất cả / Khôi phục.</li>
             </ul>
           </div>

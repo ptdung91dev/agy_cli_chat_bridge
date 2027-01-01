@@ -5,6 +5,7 @@ import * as vscode from "vscode";
 import type { UiLocale } from "../shared/i18n.js";
 import type { ContextTag, ImageAttachmentInput } from "../shared/types.js";
 import type { QuotaTracker } from "../services/quotaTracker.js";
+import { normalizeReplyLanguageMode } from "../services/replyLanguage.js";
 import { DagScheduler } from "./dagScheduler.js";
 import { ensureHarnessHookInstalled, writeActivePolicyFile } from "./hookManager.js";
 import type { PermissionPolicy } from "../shared/permissionPolicy.js";
@@ -38,6 +39,7 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
   private stopPendingRollbackFiles: string[] = [];
   private stopPendingRollbackRunId: string | null = null;
   private userDirtyPaths = new Set<string>();
+  private readonly attachmentPreviewCache = new Map<string, string>();
   private readonly saveWatcher: vscode.Disposable;
 
   constructor(
@@ -142,6 +144,13 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
           },
           getUserDirtyPaths: () => new Set(this.userDirtyPaths),
           getLocale: () => this.getLocale(),
+          getReplyLanguageSettings: () => {
+            const c = vscode.workspace.getConfiguration("geminiCliChat");
+            return {
+              mode: normalizeReplyLanguageMode(c.get<string>("replyLanguage", "en")),
+              custom: c.get<string>("replyLanguageCustom", ""),
+            };
+          },
           getPermissionPolicy: () => this.getPermissionPolicy(),
           isTurboMode: () => this.getIsTurboMode(),
         },
@@ -221,6 +230,72 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     this.emitSnapshot();
   }
 
+  private inferAttachmentImageMime(filePath: string, rawMime?: string): string | null {
+    const cleanMime = typeof rawMime === "string" ? rawMime.trim().toLowerCase() : "";
+    if (cleanMime.startsWith("image/")) return cleanMime;
+    const ext = path.extname(filePath).toLowerCase();
+    switch (ext) {
+      case ".png":
+        return "image/png";
+      case ".jpg":
+      case ".jpeg":
+        return "image/jpeg";
+      case ".webp":
+        return "image/webp";
+      case ".gif":
+        return "image/gif";
+      case ".bmp":
+        return "image/bmp";
+      case ".svg":
+        return "image/svg+xml";
+      case ".avif":
+        return "image/avif";
+      default:
+        return null;
+    }
+  }
+
+  private hydrateRunAttachmentsForSnapshot(run: RunState | null): RunState | null {
+    if (!run || !Array.isArray(run.attachments) || run.attachments.length === 0) {
+      return run;
+    }
+    let changed = false;
+    const hydrated = run.attachments.map((att) => {
+      if (!att || att.previewDataUrl) return att;
+      const mime =
+        att.kind === "image" || att.kind === "embedded"
+          ? this.inferAttachmentImageMime(att.path, att.mimeType)
+          : null;
+      if (!mime) return att;
+      const cacheKey = `${run.runId}::${att.path}`;
+      const cached = this.attachmentPreviewCache.get(cacheKey);
+      if (cached) {
+        changed = true;
+        return { ...att, previewDataUrl: cached };
+      }
+      try {
+        const absPath = path.isAbsolute(att.path)
+          ? att.path
+          : path.resolve(this.schedulerWorkspaceRoot || run.workspaceRoot, att.path);
+        const st = fs.statSync(absPath);
+        if (!st.isFile() || st.size <= 0 || st.size > 3 * 1024 * 1024) {
+          return att;
+        }
+        const dataUrl = `data:${mime};base64,${fs.readFileSync(absPath).toString("base64")}`;
+        if (this.attachmentPreviewCache.size >= 32) {
+          const oldestKey = this.attachmentPreviewCache.keys().next().value;
+          if (oldestKey) this.attachmentPreviewCache.delete(oldestKey);
+        }
+        this.attachmentPreviewCache.set(cacheKey, dataUrl);
+        changed = true;
+        return { ...att, previewDataUrl: dataUrl };
+      } catch {
+        return att;
+      }
+    });
+    return changed ? { ...run, attachments: hydrated } : run;
+  }
+
   getSnapshot(): OrchestratorDashboardSnapshot {
     const sched = this.getOrCreateScheduler();
     if (!this.lastGovernor) {
@@ -230,8 +305,9 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
       this.refreshSkillHealth();
     }
     const { leadModel, workerModel } = this.getConfiguredModels();
+    const rawActive = sched?.getActiveState() ?? null;
     return {
-      activeRun: sched?.getActiveState() ?? null,
+      activeRun: this.hydrateRunAttachmentsForSnapshot(rawActive),
       recentRuns: sched?.listRecentRuns(50) ?? [],
       governor: this.lastGovernor,
       fingerprint: this.lastFingerprint,
@@ -386,6 +462,11 @@ export class OrchestratorService extends EventEmitter implements vscode.Disposab
     const ok = await sched.stopSingleWorker(runId, taskId);
     this.emitSnapshot();
     return ok;
+  }
+
+  exportDebugLog(runId: string): string | null {
+    const sched = this.getOrCreateScheduler();
+    return sched ? sched.exportDebugLog(runId) : null;
   }
 
   resolveArtifactPath(runId: string, relFile: string): string | null {

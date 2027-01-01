@@ -817,6 +817,9 @@ export class GeminiChatViewProvider
             );
             break;
           }
+          if (msg.file === "debug.md") {
+            this.orchestrator.exportDebugLog(msg.runId);
+          }
           await this.openWorkspaceFile(targetPath);
           break;
         }
@@ -3274,6 +3277,10 @@ export class GeminiChatViewProvider
       const stat = await vscode.workspace.fs.stat(uri);
       if (stat.type === vscode.FileType.Directory) {
         await vscode.commands.executeCommand("revealInExplorer", uri);
+        return;
+      }
+      if (/\.(?:png|jpe?g|webp|gif|bmp|ico|avif|pdf)$/i.test(targetPath)) {
+        await vscode.commands.executeCommand("vscode.open", uri);
         return;
       }
       const doc = await vscode.workspace.openTextDocument(uri);
