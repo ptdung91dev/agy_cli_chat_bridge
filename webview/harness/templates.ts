@@ -614,6 +614,7 @@ export function buildInspectorHtml(opts: InspectorTemplateOptions): string {
           ${run.specHash ? `<button type="button" class="h-chip-link" data-h-open-file="briefing.md" data-h-run-id="${escapeHtml(run.runId)}">briefing</button>` : ""}
           <button type="button" class="h-chip-link" data-h-open-file="ledger.md" data-h-run-id="${escapeHtml(run.runId)}">ledger</button>
           ${run.finalReport?.markdownPath ? `<button type="button" class="h-chip-link" data-h-open-file="report.md" data-h-run-id="${escapeHtml(run.runId)}">report</button>` : ""}
+          ${run.qaReport?.markdownPath ? `<button type="button" class="h-chip-link" data-h-open-file="qa-report.md" data-h-run-id="${escapeHtml(run.runId)}">qa</button>` : ""}
           <button type="button" class="h-chip-link" data-h-open-file="debug.md" data-h-run-id="${escapeHtml(run.runId)}">debug</button>
           ${touchedBadgeHtml}
         </div>
@@ -655,6 +656,7 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
   const secWork = locale === "vi" ? "Công việc đã thực hiện" : locale === "ja" ? "実施内容" : "Work Completed";
   const secFiles = locale === "vi" ? "File đã thay đổi" : locale === "ja" ? "変更ファイル" : "Changed Files";
   const secVerify = locale === "vi" ? "Kết quả kiểm chứng" : locale === "ja" ? "検証結果" : "Verification";
+  const secQa = locale === "vi" ? "QA · Kiểm thử" : locale === "ja" ? "QA テスト" : "QA Testing";
   const secScope = locale === "vi" ? "Phạm vi & Yêu cầu đã phân tích" : locale === "ja" ? "分析された範囲と目標" : "Analyzed Scope & Goals";
   const secNotes = locale === "vi" ? "Lưu ý / Rủi ro / Vấn đề" : locale === "ja" ? "リスク・課題・メモ" : "Risks, Issues & Notes";
 
@@ -753,6 +755,95 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
               : ""
           }
         </section>
+        ${
+          run.qaReport
+            ? (() => {
+                const qa = run.qaReport;
+                const qaPassed = qa.testsRun.filter((tr) => tr.passed).length;
+                const dismissedIds = new Set(qa.dismissedDefectIds || []);
+                const unverifiedLbl =
+                  locale === "vi"
+                    ? "Chưa xác thực thực thi"
+                    : locale === "ja"
+                    ? "未検証の実行"
+                    : "Unverified execution";
+                const staleLbl =
+                  locale === "vi"
+                    ? "Chưa re-test"
+                    : locale === "ja"
+                    ? "未再テスト"
+                    : "Stale";
+                const dismissedLbl =
+                  locale === "vi" ? "Đã bác bỏ" : locale === "ja" ? "却下済" : "Dismissed";
+                const edgeLbl =
+                  locale === "vi" ? "Edge cases" : locale === "ja" ? "エッジケース" : "Edge cases";
+                const testsLbl =
+                  locale === "vi" ? "Bài test" : locale === "ja" ? "テスト" : "Tests";
+                const defectsLbl =
+                  locale === "vi" ? "Lỗi phát hiện" : locale === "ja" ? "検出不具合" : "Defects";
+                return `<section class="h-report-sec h-report-qa-sec">
+                  <div class="h-report-sec-head">
+                    <span class="h-report-sec-title">${escapeHtml(`${secQa} (${qaPassed}/${qa.testsRun.length})`)}</span>
+                    <div class="h-report-qa-badges">
+                      <span class="h-report-qa-pill ${qa.verdict === "PASS" ? "is-pass" : "is-fail"}">${escapeHtml(qa.verdict)}</span>
+                      ${qa.stale ? `<span class="h-report-qa-flag is-warn">${escapeHtml(staleLbl)}</span>` : ""}
+                      ${qa.unverifiedExecution ? `<span class="h-report-qa-flag is-warn">${escapeHtml(unverifiedLbl)}</span>` : ""}
+                      ${qa.markdownPath ? `<button type="button" class="h-insp-btn" data-h-open-file="qa-report.md" data-h-run-id="${escapeHtml(run.runId)}">qa-report.md</button>` : ""}
+                    </div>
+                  </div>
+                  ${qa.summary ? `<div class="h-report-text">${escapeHtml(qa.summary)}</div>` : ""}
+                  ${
+                    qa.testsRun.length > 0
+                      ? `<div class="h-report-qa-group">
+                          <div class="h-report-qa-sub">${escapeHtml(testsLbl)}</div>
+                          <div class="h-report-qa-list">${qa.testsRun
+                            .map(
+                              (tr) => `<div class="h-report-qa-item">
+                                <span class="h-ev-pill ${tr.passed ? "is-pass" : "is-fail"}">${tr.passed ? "PASS" : "FAIL"}</span>
+                                <span class="h-report-qa-name">${escapeHtml(tr.name)}${tr.command ? ` · ${escapeHtml(tr.command)}` : ""}</span>
+                                ${tr.details ? `<div class="h-report-sub">${escapeHtml(tr.details)}</div>` : ""}
+                              </div>`
+                            )
+                            .join("")}</div>
+                        </div>`
+                      : ""
+                  }
+                  ${
+                    qa.edgeCasesChecked.length > 0
+                      ? `<div class="h-report-qa-group">
+                          <div class="h-report-qa-sub">${escapeHtml(`${edgeLbl} (${qa.edgeCasesChecked.length})`)}</div>
+                          <div class="h-report-files">${qa.edgeCasesChecked
+                            .map((ec) => `<span class="h-report-file">${escapeHtml(ec)}</span>`)
+                            .join("")}</div>
+                        </div>`
+                      : ""
+                  }
+                  ${
+                    qa.defects.length > 0
+                      ? `<div class="h-report-qa-group">
+                          <div class="h-report-qa-sub">${escapeHtml(`${defectsLbl} (${qa.defects.length})`)}</div>
+                          <div class="h-report-tasks">${qa.defects
+                            .map((d) => {
+                              const isDismissed = dismissedIds.has(d.id);
+                              return `<div class="h-report-task h-report-qa-defect${isDismissed ? " is-dismissed" : ""}">
+                                <div class="h-report-task-head">
+                                  <span class="h-node-tag">${escapeHtml(d.id)}</span>
+                                  <span class="h-report-task-title">${escapeHtml(`[${d.severity}] ${d.area}`)}</span>
+                                  ${isDismissed ? `<span class="h-report-qa-flag is-muted">${escapeHtml(dismissedLbl)}</span>` : ""}
+                                </div>
+                                ${d.actual ? `<div class="h-report-err">${escapeHtml(d.actual)}</div>` : ""}
+                                ${d.expected ? `<div class="h-report-sub">${escapeHtml(`Expected: ${d.expected}`)}</div>` : ""}
+                                ${d.reproSteps ? `<div class="h-report-sub">${escapeHtml(`Repro: ${d.reproSteps}`)}</div>` : ""}
+                              </div>`;
+                            })
+                            .join("")}</div>
+                        </div>`
+                      : ""
+                  }
+                </section>`;
+              })()
+            : ""
+        }
         ${
           rep.rootCauseOrAnalysis || (rep.scopeGoals && rep.scopeGoals.length > 0)
             ? `<details class="h-report-sec h-report-scope-details">

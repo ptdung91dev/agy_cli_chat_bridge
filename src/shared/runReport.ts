@@ -1,4 +1,4 @@
-import type { RunFinalReport, RunState, TriageDecision } from "../orchestrator/types.js";
+import type { QaTestReport, RunFinalReport, RunState, TriageDecision } from "../orchestrator/types.js";
 import type { PermissionPolicy } from "./permissionPolicy.js";
 import { formatCompactTokens, formatElapsedDuration } from "./chatFeatures.js";
 import type { UiLocale } from "./i18n.js";
@@ -216,8 +216,9 @@ export function buildRunFinalReport(
   }
   if (state.qaReport) {
     const qaPassed = state.qaReport.testsRun.filter((t) => t.passed).length;
+    const dismissed = new Set(state.qaReport.dismissedDefectIds || []);
     const qaBlocking = state.qaReport.defects.filter(
-      (d) => d.severity === "blocker" || d.severity === "major"
+      (d) => (d.severity === "blocker" || d.severity === "major") && !dismissed.has(d.id)
     );
     if (
       state.qaReport.verdict === "FAIL" ||
@@ -225,7 +226,17 @@ export function buildRunFinalReport(
       qaPassed < state.qaReport.testsRun.length
     ) {
       issuesAndNotes.push(
-        `[QA Tester: ${state.qaReport.verdict}] ${qaPassed}/${state.qaReport.testsRun.length} ${pickReportCopy(locale, "test(s) passed", "test đạt", "テスト合格")}${qaBlocking.length > 0 ? `, ${qaBlocking.length} ${pickReportCopy(locale, "blocking defect(s)", "lỗi nghiêm trọng", "重大な不具合")}` : ""}${state.qaReport.summary ? ` — ${state.qaReport.summary.slice(0, 200)}` : ""}`
+        `[QA Tester: ${state.qaReport.verdict}] ${qaPassed}/${state.qaReport.testsRun.length} ${pickReportCopy(locale, "test(s) passed", "test đạt", "テスト合格")}${qaBlocking.length > 0 ? `, ${qaBlocking.length} ${pickReportCopy(locale, "blocking defect(s)", "lỗi nghiêm trọng", "重大な不具合")}` : ""}${state.qaReport.summary ? ` · ${state.qaReport.summary.slice(0, 200)}` : ""}`
+      );
+    }
+    if (state.qaReport.unverifiedExecution) {
+      issuesAndNotes.push(
+        `[QA Tester] ${pickReportCopy(locale, "Unverified execution: reported command tests without running run_command.", "Chưa xác thực thực thi: báo cáo có test lệnh nhưng chưa chạy run_command thật.", "未検証の実行: run_command を実行せずコマンドテストを報告しました。")}`
+      );
+    }
+    if (state.qaReport.stale) {
+      issuesAndNotes.push(
+        `[QA Tester] ${pickReportCopy(locale, "Stale: code changed after latest QA run and has not been re-tested.", "Chưa re-test: code đã thay đổi sau lần kiểm thử QA gần nhất.", "未再テスト: 最新の QA 実行後にコードが変更されました。")}`
       );
     }
   }
@@ -359,6 +370,86 @@ export function formatRunReportMarkdown(
     lines.push("");
   }
 
+  return lines.join("\n");
+}
+
+export function formatQaReportMarkdown(
+  state: RunState,
+  report: QaTestReport,
+  locale: UiLocale = "en"
+): string {
+  const passedCount = report.testsRun.filter((t) => t.passed).length;
+  const dismissed = new Set(report.dismissedDefectIds || []);
+  const title = pickReportCopy(locale, "QA Test Report", "Báo cáo Kiểm thử QA", "QA テストレポート");
+  const lines: string[] = [
+    `# ${title}: \`${state.runId}\``,
+    "",
+    `- **Verdict**: \`${report.verdict}\` (${passedCount}/${report.testsRun.length} ${pickReportCopy(locale, "test(s) passed", "test đạt", "テスト合格")})`,
+  ];
+  if (report.round) {
+    lines.push(`- **${pickReportCopy(locale, "Round", "Vòng", "ラウンド")}**: ${report.round}`);
+  }
+  lines.push(`- **${pickReportCopy(locale, "Executed at", "Thời điểm", "実行日時")}**: ${report.executedAt}`);
+  if (report.stale) {
+    lines.push(
+      `- **${pickReportCopy(locale, "Status", "Trạng thái", "状態")}**: ${pickReportCopy(locale, "STALE (code modified after this QA run, not yet re-tested)", "CHƯA RE-TEST (code đã sửa sau lượt QA này)", "未再テスト (この QA 実行後にコードが変更されました)")}`
+    );
+  }
+  if (report.unverifiedExecution) {
+    lines.push(
+      `- **${pickReportCopy(locale, "Warning", "Cảnh báo", "警告")}**: ${pickReportCopy(locale, "unverifiedExecution (command tests were reported without executing any run_command tool)", "unverifiedExecution (báo cáo có test lệnh nhưng chưa thực thi lệnh run_command nào)", "unverifiedExecution (run_command を実行せずにコマンドテストが報告されました)")}`
+    );
+  }
+  lines.push("");
+
+  if (report.summary) {
+    lines.push(`## ${pickReportCopy(locale, "Summary", "Tóm tắt", "概要")}`, report.summary, "");
+  }
+
+  lines.push(
+    `## ${pickReportCopy(locale, "Tests Run", "Các bài test đã chạy", "実行したテスト")} (${passedCount}/${report.testsRun.length})`
+  );
+  if (report.testsRun.length === 0) {
+    lines.push(`- ${pickReportCopy(locale, "No tests recorded.", "Không có bài test nào được ghi nhận.", "テスト記録はありません。")}`);
+  } else {
+    for (const tr of report.testsRun) {
+      const badge = tr.passed ? "PASS" : "FAIL";
+      lines.push(`- **[${badge}]** ${tr.name}${tr.command ? ` (\`${tr.command}\`)` : ""}`);
+      if (tr.details) lines.push(`  - ${tr.details}`);
+    }
+  }
+  lines.push("");
+
+  lines.push(
+    `## ${pickReportCopy(locale, "Edge Cases Checked", "Trường hợp biên đã kiểm tra", "確認したエッジケース")} (${report.edgeCasesChecked.length})`
+  );
+  if (report.edgeCasesChecked.length === 0) {
+    lines.push(`- ${pickReportCopy(locale, "None listed.", "Không có.", "記載なし。")}`);
+  } else {
+    for (const ec of report.edgeCasesChecked) {
+      lines.push(`- ${ec}`);
+    }
+  }
+  lines.push("");
+
+  lines.push(
+    `## ${pickReportCopy(locale, "Defects Found", "Lỗi phát hiện", "検出された不具合")} (${report.defects.length})`
+  );
+  if (report.defects.length === 0) {
+    lines.push(`- ${pickReportCopy(locale, "No defects reported.", "Không phát hiện lỗi.", "不具合は報告されていません。")}`);
+  } else {
+    for (const d of report.defects) {
+      const statusTag = dismissed.has(d.id)
+        ? ` [${pickReportCopy(locale, "DISMISSED", "ĐÃ BÁC BỎ", "却下済")}]`
+        : "";
+      lines.push(`- **[${d.severity}] ${d.id}** (${d.area})${statusTag}`);
+      if (d.reproSteps) lines.push(`  - ${pickReportCopy(locale, "Repro", "Tái hiện", "再現手順")}: ${d.reproSteps}`);
+      if (d.expected) lines.push(`  - ${pickReportCopy(locale, "Expected", "Kỳ vọng", "期待値")}: ${d.expected}`);
+      if (d.actual) lines.push(`  - ${pickReportCopy(locale, "Actual", "Thực tế", "実際")}: ${d.actual}`);
+      if (d.suggestedFix) lines.push(`  - ${pickReportCopy(locale, "Suggested fix", "Đề xuất sửa", "修正案")}: ${d.suggestedFix}`);
+    }
+  }
+  lines.push("");
   return lines.join("\n");
 }
 
@@ -522,13 +613,18 @@ export function buildDebugLogMarkdown(
   }
   if (state.qaReport) {
     const qaPassed = state.qaReport.testsRun.filter((t) => t.passed).length;
+    const qaFlags = [
+      state.qaReport.stale ? "stale" : "",
+      state.qaReport.unverifiedExecution ? "unverifiedExecution" : "",
+    ].filter(Boolean);
     lines.push(
       "",
-      `### QA Tester (${state.qaReport.verdict} · ${qaPassed}/${state.qaReport.testsRun.length} tests)`
+      `### QA Tester (${state.qaReport.verdict} · ${qaPassed}/${state.qaReport.testsRun.length} tests${qaFlags.length > 0 ? ` · ${qaFlags.join(", ")}` : ""})`
     );
     if (state.qaReport.summary) lines.push(`- summary: ${state.qaReport.summary}`);
     for (const d of state.qaReport.defects) {
-      lines.push(`- [${d.severity}] ${d.id} (${d.area}): ${d.actual} (expected: ${d.expected})`);
+      const dismissedTag = (state.qaReport.dismissedDefectIds || []).includes(d.id) ? " [DISMISSED]" : "";
+      lines.push(`- [${d.severity}] ${d.id} (${d.area})${dismissedTag}: ${d.actual} (expected: ${d.expected})`);
     }
   }
   lines.push("");

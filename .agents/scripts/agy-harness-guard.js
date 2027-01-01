@@ -401,12 +401,6 @@ const DIR_CHANGE_CMD_REGEX =
 const UNQUOTED_FILE_REDIRECT_REGEX =
   /(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>])|\/dev\/null(?=$|[\s;|&)>])|nul(?=$|[\s;|&)>]))[^\s&|>]+/i;
 
-const DIR_CHANGE_CMD_REGEX =
-  /(?:^|[\s;|&(`{])(?:cd|sl|set-location|push-location|pushd|pop-location|popd|chdir)\b/i;
-
-const UNQUOTED_FILE_REDIRECT_REGEX =
-  /(?<![=-])>{1,2}\s*(?!\$null(?=$|[\s;|&)>])|\/dev\/null(?=$|[\s;|&)>])|nul(?=$|[\s;|&)>]))[^\s&|>]+/i;
-
 /**
  * Split top-level command segments on `;` and `&&` while respecting PowerShell single quotes
  * (`'...'`, including escaped `''`), double quotes (`"..."`, including backtick and backslash escapes),

@@ -58,21 +58,33 @@ export function buildCraftsmanshipRulesBlock(): string {
 export function formatQaReportSummaryForPrompt(qa?: QaTestReport): string {
   if (!qa) return "";
   const passedTests = qa.testsRun.filter((t) => t.passed).length;
+  const dismissed = new Set(qa.dismissedDefectIds || []);
+  const roundLabel = qa.round ? ` round=${qa.round}` : "";
+  const staleTag = qa.stale ? " [STALE - not yet re-tested after latest edits]" : "";
   const lines: string[] = [
-    `QA Test Engineer report: verdict=${qa.verdict} (${passedTests}/${qa.testsRun.length} test(s) passed)`,
+    `QA Test Engineer report:${roundLabel} verdict=${qa.verdict} (${passedTests}/${qa.testsRun.length} test(s) passed)${staleTag}`,
   ];
+  if (qa.unverifiedExecution) {
+    lines.push(
+      "[WARNING: unverifiedExecution - QA reported command tests without executing any run_command tool. Do NOT trust PASS blindly.]"
+    );
+  }
   if (qa.summary) lines.push(`QA summary: ${qa.summary.slice(0, 500)}`);
   const failedTests = qa.testsRun.filter((t) => !t.passed);
   for (const ft of failedTests.slice(0, 8)) {
     lines.push(`- [FAILED TEST] ${ft.name}${ft.command ? ` (${ft.command})` : ""}: ${ft.details.slice(0, 260)}`);
   }
   const blockingDefects = qa.defects.filter(
-    (d) => d.severity === "blocker" || d.severity === "major"
+    (d) => (d.severity === "blocker" || d.severity === "major") && !dismissed.has(d.id)
   );
   for (const d of blockingDefects.slice(0, 10)) {
     lines.push(
       `- [QA ${d.severity}] ${d.id} (${d.area}): actual=${d.actual.slice(0, 240)} | expected=${d.expected.slice(0, 200)} | repro=${d.reproSteps.slice(0, 200)}${d.suggestedFix ? ` | suggestedFix=${d.suggestedFix.slice(0, 200)}` : ""}`
     );
+  }
+  const dismissedDefects = qa.defects.filter((d) => dismissed.has(d.id));
+  for (const d of dismissedDefects.slice(0, 6)) {
+    lines.push(`- [QA DISMISSED] ${d.id} (${d.area}): dismissed with verified workspace evidence`);
   }
   return lines.join("\n");
 }

@@ -96,6 +96,7 @@ export const SPEC_JSON_SCHEMA: Record<string, unknown> = {
     constraints: { type: "array", items: { type: "string" } },
     sharedFiles: { type: "array", items: { type: "string" } },
     openQuestions: { type: "array", items: { type: "string" } },
+    qaScenarios: { type: "array", items: { type: "string" } },
     complexity: {
       type: "object",
       properties: {
@@ -202,6 +203,17 @@ export const REVIEW_JSON_SCHEMA: Record<string, unknown> = {
         required: ["acId", "targetFile", "reason", "verificationEvidence"],
       },
     },
+    dismissedQaDefects: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          evidence: { type: "string" },
+        },
+        required: ["id", "evidence"],
+      },
+    },
   },
   required: ["findings"],
 };
@@ -266,6 +278,46 @@ export function shouldRunQaTester(state: RunState): boolean {
     const clean = String(f || "").trim();
     return clean.length > 0 && !/\.md$|\.txt$/i.test(clean);
   });
+}
+
+export interface QaStrategy {
+  mode: "skip" | "smoke" | "standard" | "full";
+  maxQaRounds: number;
+  preferReviewerModel: boolean;
+  maxWallTimeMs: number;
+}
+
+export function resolveQaStrategy(state: RunState): QaStrategy {
+  if (!shouldRunQaTester(state)) {
+    return {
+      mode: "skip",
+      maxQaRounds: 0,
+      preferReviewerModel: false,
+      maxWallTimeMs: 0,
+    };
+  }
+  if (state.flowTier === "large" || state.triage?.autoEscalated) {
+    return {
+      mode: "full",
+      maxQaRounds: 3,
+      preferReviewerModel: true,
+      maxWallTimeMs: 15 * 60 * 1000,
+    };
+  }
+  if (state.flowTier === "small") {
+    return {
+      mode: "smoke",
+      maxQaRounds: 1,
+      preferReviewerModel: false,
+      maxWallTimeMs: 5 * 60 * 1000,
+    };
+  }
+  return {
+    mode: "standard",
+    maxQaRounds: 2,
+    preferReviewerModel: true,
+    maxWallTimeMs: 15 * 60 * 1000,
+  };
 }
 
 export const TERMINAL_OR_PAUSED_STAGES = new Set<RunStage>([

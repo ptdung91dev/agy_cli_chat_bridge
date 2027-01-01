@@ -737,6 +737,18 @@ describe("DagScheduler reports, watchdog, requeue & QA tester", () => {
       let calledOpts = null;
       sched.runner.run = async (opts) => {
         calledOpts = opts;
+        if (typeof opts.onEvent === "function") {
+          opts.onEvent({
+            event: "step_update",
+            step_update: {
+              step_index: 1,
+              step_type: "tool",
+              tool_name: "run_command",
+              state: "DONE",
+              tool_info: { parameters: { CommandLine: "node -e 'process.exit(0)'" } },
+            },
+          });
+        }
         return {
           report: null,
           structuredOutput: {
@@ -787,6 +799,477 @@ describe("DagScheduler reports, watchdog, requeue & QA tester", () => {
       assert.match(dbg, /### QA Tester \(FAIL · 1\/2 tests\)/);
       assert.match(dbg, /QA-1 \(src\/app\.ts\): Throws TypeError/);
       assert.match(sched.formatQaReportSummaryForPrompt(base.qaReport), /\[QA major\] QA-1/);
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces QA v2 hard gate, dismissedQaDefects rules, anti-hallucination guard, delta warm re-test, tier strategy, qaScenarios compat, and qa-report.md", async () => {
+    const {
+      DagScheduler,
+      resolveQaStrategy,
+      formatQaReportMarkdown,
+      buildDebugLogMarkdown,
+      buildRunFinalReport,
+    } = await loadBundledModule("src/orchestrator/dagScheduler.ts");
+    const { validateSpec } = await loadBundledModule("src/orchestrator/specValidator.ts");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-qa-v2-"));
+    try {
+      const targetRel = "src/app.ts";
+      fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+      fs.writeFileSync(path.join(ws, targetRel), "export function parse(s: string) { return s.trim(); }\n", "utf8");
+
+      const makeSpec = (runId, withScenarios = false) => ({
+        runId,
+        version: 1,
+        originalRequest: "Fix crash on empty input",
+        interpretation: "Add guard",
+        goals: ["Prevent crash"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [
+          {
+            id: "R1",
+            text: "Handle empty input safely",
+            priority: "must",
+            changeLocations: [{ path: targetRel, kind: "modify" }],
+            acceptance: [{ id: "AC1", how: "command", check: "Test-Path -LiteralPath 'src/app.ts'", expect: "exists" }],
+          },
+        ],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+        ...(withScenarios ? { qaScenarios: ["empty string returns empty", "whitespace returns empty"] } : {}),
+      });
+
+      // P1: validateSpec backward compatibility (without & with qaScenarios)
+      const oldSpecIssues = validateSpec(makeSpec("run-old-spec", false), ws);
+      assert.deepEqual(oldSpecIssues, []);
+      const newSpecIssues = validateSpec(makeSpec("run-new-spec", true), ws);
+      assert.deepEqual(newSpecIssues, []);
+
+      // P2: resolveQaStrategy table
+      const stratBase = makeBaseRunState(ws, "run-strat");
+      stratBase.spec = makeSpec(stratBase.runId, true);
+      stratBase.touchedFiles = [];
+      assert.deepEqual(resolveQaStrategy(stratBase).mode, "skip");
+
+      stratBase.touchedFiles = [targetRel];
+      stratBase.flowTier = "small";
+      assert.deepEqual(resolveQaStrategy(stratBase), {
+        mode: "smoke",
+        maxQaRounds: 1,
+        preferReviewerModel: false,
+        maxWallTimeMs: 5 * 60 * 1000,
+      });
+
+      stratBase.flowTier = "medium";
+      assert.deepEqual(resolveQaStrategy(stratBase), {
+        mode: "standard",
+        maxQaRounds: 2,
+        preferReviewerModel: true,
+        maxWallTimeMs: 15 * 60 * 1000,
+      });
+
+      stratBase.flowTier = "large";
+      assert.deepEqual(resolveQaStrategy(stratBase), {
+        mode: "full",
+        maxQaRounds: 3,
+        preferReviewerModel: true,
+        maxWallTimeMs: 15 * 60 * 1000,
+      });
+
+      stratBase.flowTier = "small";
+      stratBase.triage = {
+        category: "single_feature",
+        strategy: "standard_flow",
+        tier: "medium",
+        shouldModifySourceCode: true,
+        riskSignals: [],
+        reason: "escalated",
+        source: "ai",
+        autoEscalated: true,
+      };
+      assert.equal(resolveQaStrategy(stratBase).mode, "full");
+      assert.equal(resolveQaStrategy(stratBase).maxQaRounds, 3);
+
+      // Anti-hallucination guard: >20 run_command calls counted accurately despite 20-item tools cap
+      const sched = new DagScheduler({
+        workspaceRoot: ws,
+        callbacks: { getLocale: () => "vi" },
+      });
+      const stCount = makeBaseRunState(ws, "run-qa-cmd-count");
+      stCount.agents = [
+        {
+          id: "qa-tester",
+          role: "tester",
+          title: "QA",
+          waveIndex: 85,
+          status: "running",
+          dependsOn: [],
+          ownedPaths: ["read-only"],
+          tokens: 0,
+          tools: [],
+        },
+      ];
+      const countHandler = sched.createWorkerEventHandler(stCount, "qa-tester");
+      for (let i = 1; i <= 25; i++) {
+        countHandler({
+          event: "step_update",
+          step_update: {
+            step_index: i,
+            step_type: "tool",
+            tool_name: "run_command",
+            state: "DONE",
+            tool_info: { parameters: { CommandLine: `echo ${i}` } },
+          },
+        });
+      }
+      assert.equal(stCount.agents[0].tools.length, 20);
+      assert.equal(stCount.agents[0].executedCommandCount, 25);
+
+      // Anti-hallucination guard: testsRun with command + executedCommandCount===0 sets unverifiedExecution=true
+      const stHalluc = makeBaseRunState(ws, "run-qa-halluc");
+      fs.mkdirSync(sched.getRunDir(stHalluc.runId), { recursive: true });
+      stHalluc.spec = makeSpec(stHalluc.runId, true);
+      stHalluc.touchedFiles = [targetRel];
+      stHalluc.flowTier = "medium";
+      let usedModel = "";
+      sched.runner.run = async (opts) => {
+        usedModel = opts.model;
+        return {
+          report: null,
+          structuredOutput: {
+            verdict: "PASS",
+            summary: "Claimed pass without running commands",
+            testsRun: [{ name: "unit", command: "npm test", passed: true, details: "ok" }],
+            defects: [],
+            edgeCasesChecked: ["empty"],
+          },
+          rawResponse: "",
+          exitCode: 0,
+          quotaExceeded: false,
+          timedOut: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+        };
+      };
+      await sched.runQaTesterStage(stHalluc, "worker-model", "reviewer-model");
+      assert.equal(usedModel, "reviewer-model");
+      assert.equal(stHalluc.qaReport.unverifiedExecution, true);
+      assert.equal(stHalluc.qaReport.markdownPath, "qa-report.md");
+      const qaMdPath = path.join(sched.getRunDir(stHalluc.runId), "qa-report.md");
+      assert.equal(fs.existsSync(qaMdPath), true);
+      const qaMdText = fs.readFileSync(qaMdPath, "utf8");
+      assert.match(qaMdText, /unverifiedExecution/);
+      assert.doesNotMatch(qaMdText, /[—―–]/);
+      const dbgHalluc = buildDebugLogMarkdown(stHalluc);
+      assert.match(dbgHalluc, /unverifiedExecution/);
+      const finalRepHalluc = buildRunFinalReport(stHalluc, "vi");
+      assert.ok(finalRepHalluc.issuesAndNotes.some((n) => n.includes("Chưa xác thực thực thi")));
+
+      // P0 Hard Gate + dismissedQaDefects:
+      // (a) major defect NOT dismissed -> does NOT converge, injected into fix-r1 brief
+      // (b) fix-r1 modifies file -> marks qaReport.stale=true (NOT undefined) and triggers delta re-test qa-tester-r2 with waveIndex 101.5 & resumeConversationId
+      const stGate = makeBaseRunState(ws, "run-qa-gate");
+      fs.mkdirSync(sched.getRunDir(stGate.runId), { recursive: true });
+      stGate.stage = "G7_REVIEW";
+      stGate.flowTier = "large";
+      stGate.reviewRound = 0;
+      stGate.maxReviewRounds = 2;
+      stGate.touchedFiles = [targetRel];
+      stGate.spec = makeSpec(stGate.runId, true);
+      stGate.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stGate.qaConversationId = "conv-qa-1";
+      stGate.qaRoundsCompleted = 1;
+      stGate.qaReport = {
+        verdict: "FAIL",
+        summary: "Found major bug",
+        testsRun: [{ name: "trim", command: "node -e ...", passed: false, details: "failed" }],
+        defects: [
+          {
+            id: "QA-1",
+            severity: "major",
+            area: targetRel,
+            reproSteps: "Pass '   '",
+            expected: "empty",
+            actual: "throws",
+          },
+        ],
+        edgeCasesChecked: ["whitespace"],
+        executedAt: new Date().toISOString(),
+        round: 1,
+      };
+      const calls = [];
+      let fixBrief = "";
+      let retestResumeId = "";
+      sched.runner.run = async (opts) => {
+        calls.push(opts.taskId);
+        if (opts.taskId === "review-r1") {
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: { findings: [] },
+          };
+        }
+        if (opts.taskId === "fix-r1") {
+          fixBrief = opts.prompt;
+          fs.writeFileSync(path.join(ws, targetRel), "export function parse(s: string) { return (s || '').trim(); }\n", "utf8");
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            report: {
+              status: "DONE",
+              summary: "Fixed trim",
+              changedFiles: [targetRel],
+              checksRun: [],
+              risks: [],
+            },
+          };
+        }
+        if (opts.taskId === "qa-tester-r2") {
+          retestResumeId = opts.resumeConversationId || "";
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            conversationId: "conv-qa-1",
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: {
+              verdict: "PASS",
+              summary: "Re-test passed",
+              testsRun: [{ name: "trim", passed: true, details: "ok" }],
+              defects: [],
+              edgeCasesChecked: ["whitespace"],
+            },
+          };
+        }
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          structuredOutput: { findings: [] },
+        };
+      };
+      const gateOk = await sched.runReviewStage(stGate, "worker-model", "reviewer-model");
+      assert.equal(gateOk, true);
+      assert.deepEqual(calls, ["review-r1", "fix-r1", "qa-tester-r2", "review-r2"]);
+      assert.match(fixBrief, /\[QA major\] QA-1/);
+      assert.equal(retestResumeId, "conv-qa-1");
+      const retestNode = stGate.agents.find((a) => a.id === "qa-tester-r2");
+      assert.ok(retestNode);
+      assert.equal(retestNode.waveIndex, 101.5);
+      assert.equal(stGate.qaReport.verdict, "PASS");
+      assert.equal(stGate.qaReport.stale, false);
+      assert.equal(stGate.qaReportHistory?.length, 1);
+
+      // (c) dismissedQaDefects: valid existing workspace file dismisses 'major' and converges;
+      //     missing file is ignored; 'blocker' CANNOT be dismissed by Reviewer
+      const stDismissMajor = makeBaseRunState(ws, "run-qa-dismiss-major");
+      fs.mkdirSync(sched.getRunDir(stDismissMajor.runId), { recursive: true });
+      stDismissMajor.stage = "G7_REVIEW";
+      stDismissMajor.reviewRound = 0;
+      stDismissMajor.maxReviewRounds = 1;
+      stDismissMajor.touchedFiles = [targetRel];
+      stDismissMajor.spec = makeSpec(stDismissMajor.runId, true);
+      stDismissMajor.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stDismissMajor.qaReport = {
+        verdict: "FAIL",
+        summary: "False positive major",
+        testsRun: [],
+        defects: [{ id: "QA-M1", severity: "major", area: targetRel, reproSteps: "r", expected: "e", actual: "a" }],
+        edgeCasesChecked: [],
+        executedAt: new Date().toISOString(),
+      };
+      sched.runner.run = async () => ({
+        exitCode: 0,
+        timedOut: false,
+        quotaExceeded: false,
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+        structuredOutput: {
+          findings: [],
+          dismissedQaDefects: [{ id: "QA-M1", evidence: `Verified guard directly in ${targetRel}:1` }],
+        },
+      });
+      assert.equal(await sched.runReviewStage(stDismissMajor, "w", "r"), true);
+      assert.deepEqual(stDismissMajor.qaReport.dismissedDefectIds, ["QA-M1"]);
+
+      // Bracketed route segment (e.g. Next.js app/[id]/page.tsx) is recognized as valid workspace evidence
+      const { verifyDismissedQaDefectEvidence } = await loadBundledModule(
+        "src/orchestrator/scheduler/verifyAndReviewStages.ts"
+      );
+      const bracketDir = path.join(ws, "app", "[id]");
+      fs.mkdirSync(bracketDir, { recursive: true });
+      fs.writeFileSync(path.join(bracketDir, "page.tsx"), "export default function Page() { return null; }\n", "utf8");
+      assert.equal(verifyDismissedQaDefectEvidence("Verified in app/[id]/page.tsx:1", ws), true);
+      assert.equal(verifyDismissedQaDefectEvidence("Missing in app/[id]/nope.tsx:1", ws), false);
+
+      // Invalid evidence (non-existent file) does NOT dismiss major
+      const stDismissBad = makeBaseRunState(ws, "run-qa-dismiss-bad");
+      fs.mkdirSync(sched.getRunDir(stDismissBad.runId), { recursive: true });
+      stDismissBad.stage = "G7_REVIEW";
+      stDismissBad.reviewRound = 0;
+      stDismissBad.maxReviewRounds = 1;
+      stDismissBad.touchedFiles = [targetRel];
+      stDismissBad.spec = makeSpec(stDismissBad.runId, true);
+      stDismissBad.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stDismissBad.qaReport = {
+        verdict: "FAIL",
+        summary: "Real major",
+        testsRun: [],
+        defects: [{ id: "QA-M2", severity: "major", area: targetRel, reproSteps: "r", expected: "e", actual: "a" }],
+        edgeCasesChecked: [],
+        executedAt: new Date().toISOString(),
+      };
+      sched.runner.run = async () => ({
+        exitCode: 0,
+        timedOut: false,
+        quotaExceeded: false,
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+        structuredOutput: {
+          findings: [],
+          dismissedQaDefects: [{ id: "QA-M2", evidence: "See src/does_not_exist.ts:12" }],
+        },
+      });
+      assert.equal(await sched.runReviewStage(stDismissBad, "w", "r"), false);
+      assert.equal(stDismissBad.qaReport.dismissedDefectIds, undefined);
+
+      // Blocker CANNOT be dismissed even with valid existing file evidence
+      const stDismissBlocker = makeBaseRunState(ws, "run-qa-dismiss-blocker");
+      fs.mkdirSync(sched.getRunDir(stDismissBlocker.runId), { recursive: true });
+      stDismissBlocker.stage = "G7_REVIEW";
+      stDismissBlocker.reviewRound = 0;
+      stDismissBlocker.maxReviewRounds = 1;
+      stDismissBlocker.touchedFiles = [targetRel];
+      stDismissBlocker.spec = makeSpec(stDismissBlocker.runId, true);
+      stDismissBlocker.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stDismissBlocker.qaReport = {
+        verdict: "FAIL",
+        summary: "Blocker",
+        testsRun: [],
+        defects: [{ id: "QA-B1", severity: "blocker", area: targetRel, reproSteps: "r", expected: "e", actual: "crash" }],
+        edgeCasesChecked: [],
+        executedAt: new Date().toISOString(),
+      };
+      sched.runner.run = async () => ({
+        exitCode: 0,
+        timedOut: false,
+        quotaExceeded: false,
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+        structuredOutput: {
+          findings: [],
+          dismissedQaDefects: [{ id: "QA-B1", evidence: `Checked ${targetRel}:1` }],
+        },
+      });
+      assert.equal(await sched.runReviewStage(stDismissBlocker, "w", "r"), false);
+      assert.equal(stDismissBlocker.qaReport.dismissedDefectIds, undefined);
+
+      // Medium-tier blocker defect: fix-r1 triggers qa-tester-r2 and converges (no deadlock)
+      const stMedBlocker = makeBaseRunState(ws, "run-qa-med-blocker");
+      fs.mkdirSync(sched.getRunDir(stMedBlocker.runId), { recursive: true });
+      stMedBlocker.stage = "G7_REVIEW";
+      stMedBlocker.flowTier = "medium";
+      stMedBlocker.reviewRound = 0;
+      stMedBlocker.maxReviewRounds = 2;
+      stMedBlocker.touchedFiles = [targetRel];
+      stMedBlocker.spec = makeSpec(stMedBlocker.runId, true);
+      stMedBlocker.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stMedBlocker.qaRoundsCompleted = 1;
+      stMedBlocker.qaReport = {
+        verdict: "FAIL",
+        summary: "Blocker crash",
+        testsRun: [{ name: "crash", command: "node -e ...", passed: false, details: "boom" }],
+        defects: [{ id: "QA-B2", severity: "blocker", area: targetRel, reproSteps: "r", expected: "ok", actual: "crash" }],
+        edgeCasesChecked: ["null"],
+        executedAt: new Date().toISOString(),
+        round: 1,
+      };
+      const medCalls = [];
+      sched.runner.run = async (opts) => {
+        medCalls.push(opts.taskId);
+        if (opts.taskId === "fix-r1") {
+          fs.writeFileSync(path.join(ws, targetRel), "export function parse(s: string) { return String(s || '').trim(); }\n", "utf8");
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            report: { status: "DONE", summary: "fixed blocker", changedFiles: [targetRel], checksRun: [], risks: [] },
+          };
+        }
+        if (opts.taskId === "qa-tester-r2") {
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: {
+              verdict: "PASS",
+              summary: "blocker fixed",
+              testsRun: [{ name: "crash", passed: true, details: "ok" }],
+              defects: [],
+              edgeCasesChecked: ["null"],
+            },
+          };
+        }
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          structuredOutput: { findings: [] },
+        };
+      };
+      assert.equal(await sched.runReviewStage(stMedBlocker, "w", "r"), true);
+      assert.deepEqual(medCalls, ["review-r1", "fix-r1", "qa-tester-r2", "review-r2"]);
+      assert.equal(stMedBlocker.qaReport.verdict, "PASS");
+
+      // reconcileStateForContinue resets qaRoundsCompleted to 0 and marks qaReport.stale=true
+      stMedBlocker.stage = "FAILED";
+      stMedBlocker.qaRoundsCompleted = 2;
+      stMedBlocker.tasks = [
+        {
+          task: { id: "T-retry", title: "retry", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: [targetRel], forbiddenPaths: [], brief: "b" },
+          waveIndex: 0,
+          status: "failed",
+          attempts: 1,
+          changedFiles: [],
+          tokensUsed: 10,
+        },
+      ];
+      sched.reconcileStateForContinue(stMedBlocker);
+      assert.equal(stMedBlocker.qaReport.stale, true);
+      assert.equal(stMedBlocker.qaRoundsCompleted, 0);
+
+      // Direct formatQaReportMarkdown check
+      const md = formatQaReportMarkdown(stGate, {
+        ...stGate.qaReport,
+        stale: true,
+        unverifiedExecution: true,
+        testsRun: [{ name: "t1", command: "npm test", passed: true, details: "ok" }],
+        edgeCasesChecked: ["null input"],
+        defects: [{ id: "QA-9", severity: "minor", area: "ui", reproSteps: "open", expected: "a", actual: "b" }],
+      }, "vi");
+      assert.match(md, /Báo cáo Kiểm thử QA/);
+      assert.match(md, /CHƯA RE-TEST/);
+      assert.match(md, /unverifiedExecution/);
+      assert.match(md, /null input/);
+      assert.match(md, /QA-9/);
+      assert.doesNotMatch(md, /[—―–]/);
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }

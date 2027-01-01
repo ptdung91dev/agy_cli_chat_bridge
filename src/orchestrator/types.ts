@@ -109,6 +109,7 @@ export interface RunSpec {
   constraints: string[];
   sharedFiles: string[];
   openQuestions: string[];
+  qaScenarios?: string[];
   complexity?: ComplexityAssessment;
   specHash?: string;
 }
@@ -330,6 +331,7 @@ export interface HarnessAgentNode {
   startedAt?: string;
   finishedAt?: string;
   tools: HarnessToolEntry[];
+  executedCommandCount?: number;
   errorCount?: number;
   errorDetails?: string[];
   recovered?: boolean;
@@ -415,6 +417,11 @@ export interface QaTestReport {
   defects: QaTestDefect[];
   edgeCasesChecked: string[];
   executedAt: string;
+  stale?: boolean;
+  unverifiedExecution?: boolean;
+  round?: number;
+  dismissedDefectIds?: string[];
+  markdownPath?: string;
 }
 
 export interface RunState {
@@ -439,6 +446,9 @@ export interface RunState {
   specRound: number;
   evidence: AcceptanceEvidence[];
   qaReport?: QaTestReport;
+  qaConversationId?: string;
+  qaRoundsCompleted?: number;
+  qaReportHistory?: QaTestReport[];
   verifiedFalsePositiveAcs?: Record<
     string,
     { targetFile: string; targetHash?: string; reason: string; verificationEvidence: string }

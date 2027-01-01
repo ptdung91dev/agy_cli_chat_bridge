@@ -592,4 +592,100 @@ describe("Harness inline chat integration & live events (ui)", () => {
     assert.match(attHtml, /<img class="h-att-thumb-img"/);
     assert.match(attHtml, /data-h-open-ws-file="notes\.md"/);
   });
+
+  it("renders QA artifact chip only when markdownPath exists and dedicated QA section in Report tab", async () => {
+    const { buildInspectorHtml, buildReportViewHtml } = await loadBundledModule(
+      "webview/harness/templates.ts"
+    );
+    const baseRun = {
+      runId: "run-qa-ui",
+      workspaceRoot: "/ws",
+      originalRequest: "Fix parser",
+      flowTier: "medium",
+      stage: "COMPLETED",
+      milestones: [],
+      tasks: [],
+      agents: [
+        {
+          id: "qa-tester",
+          role: "tester",
+          title: "QA · Test Engineer",
+          waveIndex: 85,
+          status: "completed",
+          dependsOn: [],
+          ownedPaths: ["read-only"],
+          tokens: 100,
+          tools: [],
+        },
+      ],
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      specRound: 1,
+      specHash: "abc123",
+      evidence: [],
+      escalations: [],
+      touchedFiles: ["src/parser.ts"],
+      usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+      createdAt: "2026-12-31T00:00:00Z",
+      updatedAt: "2026-12-31T00:01:00Z",
+    };
+
+    const inspWithoutQa = buildInspectorHtml({
+      run: baseRun,
+      locale: "vi",
+      running: false,
+      selectedNodeId: "qa-tester",
+      inspTab: "io",
+      inspUserPickedTab: false,
+      inspBodyCollapsed: false,
+    });
+    assert.doesNotMatch(inspWithoutQa, /data-h-open-file="qa-report\.md"/);
+
+    const runWithQa = {
+      ...baseRun,
+      qaReport: {
+        verdict: "FAIL",
+        summary: "Edge case issue on blank input",
+        testsRun: [
+          { name: "blank input", command: "node -e ...", passed: false, details: "threw error" },
+        ],
+        defects: [
+          {
+            id: "QA-1",
+            severity: "major",
+            area: "src/parser.ts",
+            reproSteps: "Pass ''",
+            expected: "empty",
+            actual: "TypeError",
+          },
+        ],
+        edgeCasesChecked: ["blank string", "unicode"],
+        executedAt: "2026-12-31T00:00:30Z",
+        unverifiedExecution: true,
+        stale: true,
+        markdownPath: "qa-report.md",
+      },
+    };
+    const inspWithQa = buildInspectorHtml({
+      run: runWithQa,
+      locale: "vi",
+      running: false,
+      selectedNodeId: "qa-tester",
+      inspTab: "io",
+      inspUserPickedTab: false,
+      inspBodyCollapsed: false,
+    });
+    assert.match(inspWithQa, /data-h-open-file="qa-report\.md"/);
+
+    const reportHtml = buildReportViewHtml(runWithQa, "vi", false);
+    assert.match(reportHtml, /QA · Kiểm thử \(0\/1\)/);
+    assert.match(reportHtml, /h-report-qa-pill is-fail/);
+    assert.match(reportHtml, /Chưa xác thực thực thi/);
+    assert.match(reportHtml, /Chưa re-test/);
+    assert.match(reportHtml, /blank string/);
+    assert.match(reportHtml, /QA-1/);
+    assert.match(reportHtml, /data-h-open-file="qa-report\.md"/);
+    assert.doesNotMatch(reportHtml, /style="/);
+    assert.doesNotMatch(reportHtml, /[—―–]/);
+  });
 });

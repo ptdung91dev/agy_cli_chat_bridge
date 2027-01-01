@@ -524,6 +524,9 @@ export function createWorkerEventHandler(
         const durSec = typeof su.duration_seconds === "number" ? Math.round(su.duration_seconds * 10) / 10 : undefined;
 
         if (agent) {
+          if (toolName === "run_command" && mappedStatus === "done") {
+            agent.executedCommandCount = (agent.executedCommandCount ?? 0) + 1;
+          }
           agent.currentActivity = mappedStatus === "active"
             ? shortSummary
             : mappedStatus === "done" && durSec !== undefined
@@ -809,8 +812,11 @@ export function reconcileStateForContinue(
     }
   }
 
-  if (requeuedIds.length > 0) {
-    state.qaReport = undefined;
+  if (requeuedIds.length > 0 && state.qaReport) {
+    state.qaReport.stale = true;
+  }
+  if (requeuedIds.length > 0 || resumingFromAcceptorRevise || state.qaReport?.stale) {
+    state.qaRoundsCompleted = 0;
   }
 
   if (TERMINAL_OR_PAUSED_STAGES.has(state.stage)) {

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { killProcessTree, killProcessTreeSync } from "../acp/processTree.js";
 import type { UiLocale } from "../shared/i18n.js";
-import { buildDebugLogMarkdown, buildRunFinalReport, formatRunReportMarkdown } from "../shared/runReport.js";
+import { buildDebugLogMarkdown, buildRunFinalReport, formatQaReportMarkdown, formatRunReportMarkdown } from "../shared/runReport.js";
 import type { ContextTag, ImageAttachmentInput } from "../shared/types.js";
 import {
   ensureHarnessHookInstalled,
@@ -64,6 +64,7 @@ import {
 } from "./scheduler/attachments.js";
 import {
   TERMINAL_OR_PAUSED_STAGES,
+  resolveQaStrategy,
   shouldRunQaTester,
   type DagSchedulerCallbacks,
   type DagSchedulerOptions,
@@ -105,12 +106,14 @@ import {
 export {
   buildDebugLogMarkdown,
   buildRunFinalReport,
+  formatQaReportMarkdown,
   formatRunAttachmentsBlock,
   formatRunReportMarkdown,
   getAcceptanceCommandBlockReason,
   isGitStatusOnlyPreExistingDirty,
   materializeRunAttachments,
   parseStandaloneNodeEval,
+  resolveQaStrategy,
   runShellCheck,
   shouldRunQaTester,
   splitShellCheckCommands,
@@ -247,7 +250,7 @@ export class DagScheduler {
     return executeSingleTaskImpl(this.ctx, state, tState, activeWaveOwnedPaths, defaultWorkerModel, workspaceWide, initialBeforeManifest);
   }
   private runAcceptanceChecks(state: RunState, recentlyChangedFiles?: string[]): Promise<void> { return runAcceptanceChecksImpl(this.ctx, state, recentlyChangedFiles); }
-  private runQaTesterStage(state: RunState, testerModel: string): Promise<boolean> { return runQaTesterStageImpl(this.ctx, state, testerModel); }
+  private runQaTesterStage(state: RunState, workerModel: string, reviewerModel?: string): Promise<boolean> { return runQaTesterStageImpl(this.ctx, state, workerModel, reviewerModel); }
   private runReviewStage(state: RunState, workerModel: string, reviewerModel: string): Promise<boolean> { return runReviewStageImpl(this.ctx, state, workerModel, reviewerModel); }
   private runFinalAcceptanceStage(state: RunState, reviewerModel: string): Promise<boolean> { return runFinalAcceptanceStageImpl(this.ctx, state, reviewerModel); }
 
@@ -844,7 +847,7 @@ export class DagScheduler {
             this.setStage(state, "G6_INTEGRATE");
             await this.runAcceptanceChecks(state);
             if (this.isStopped(state.runId)) return state;
-            const qaOk = await this.runQaTesterStage(state, workerModel);
+            const qaOk = await this.runQaTesterStage(state, workerModel, reviewerModel);
             if (!qaOk) stoppedMidway = true;
             if (this.isStopped(state.runId)) return state;
           }
