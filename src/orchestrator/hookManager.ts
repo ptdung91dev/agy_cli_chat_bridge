@@ -123,9 +123,16 @@ export function ensureHarnessHookInstalled(
 
   if (extensionRoot) {
     const srcScript = path.join(extensionRoot, ".agents", "scripts", "agy-harness-guard.js");
-    if (fs.existsSync(srcScript) && path.resolve(srcScript) !== path.resolve(scriptPath)) {
+    const isSelfRepo = fs.existsSync(path.join(workspaceRoot, "src", "orchestrator", "hookManager.ts"));
+    const dstExists = fs.existsSync(scriptPath);
+    // Avoid downgrading the repo's own guard script when running from an older installed extension.
+    if (
+      fs.existsSync(srcScript) &&
+      path.resolve(srcScript) !== path.resolve(scriptPath) &&
+      !(isSelfRepo && dstExists)
+    ) {
       const srcContent = fs.readFileSync(srcScript, "utf8");
-      const dstContent = fs.existsSync(scriptPath) ? fs.readFileSync(scriptPath, "utf8") : null;
+      const dstContent = dstExists ? fs.readFileSync(scriptPath, "utf8") : null;
       if (srcContent !== dstContent) {
         fs.writeFileSync(scriptPath, srcContent, "utf8");
         updated = true;

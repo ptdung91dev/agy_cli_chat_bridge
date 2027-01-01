@@ -205,7 +205,7 @@ export function buildRunFinalReport(
     const tag = esc.resolved
       ? pickReportCopy(locale, "Resolved", "Đã xử lý", "解決済")
       : pickReportCopy(locale, "Open", "Chưa xử lý", "未解決");
-    issuesAndNotes.push(`[${tag}] ${esc.title}${esc.resolution ? ` — ${esc.resolution}` : ""}`);
+    issuesAndNotes.push(`[${tag}] ${esc.title}${esc.resolution ? `: ${esc.resolution}` : ""}`);
   }
   if (state.verifiedFalsePositiveAcs) {
     for (const [acId, fp] of Object.entries(state.verifiedFalsePositiveAcs)) {
@@ -215,18 +215,33 @@ export function buildRunFinalReport(
     }
   }
   if (state.qaReport) {
-    const qaPassed = state.qaReport.testsRun.filter((t) => t.passed).length;
+    const qaTests = Array.isArray(state.qaReport.testsRun) ? state.qaReport.testsRun : [];
+    const qaDefects = Array.isArray(state.qaReport.defects) ? state.qaReport.defects : [];
+    const qaPassed = qaTests.filter((t) => t.passed).length;
     const dismissed = new Set(state.qaReport.dismissedDefectIds || []);
-    const qaBlocking = state.qaReport.defects.filter(
+    const qaBlocking = qaDefects.filter(
       (d) => (d.severity === "blocker" || d.severity === "major") && !dismissed.has(d.id)
     );
+    const qaDismissedList = qaDefects.filter((d) => dismissed.has(d.id));
     if (
       state.qaReport.verdict === "FAIL" ||
       qaBlocking.length > 0 ||
-      qaPassed < state.qaReport.testsRun.length
+      qaPassed < qaTests.length
     ) {
+      const dismissedNote =
+        qaDismissedList.length > 0
+          ? `, ${qaDismissedList.length} ${pickReportCopy(locale, "defect(s) dismissed by Review", "lỗi đã được Review bác bỏ", "件をレビューで却下済")} (${qaDismissedList.map((d) => d.id).join(", ")})`
+          : "";
+      const overrideNote =
+        state.qaReport.verdict === "FAIL" && qaBlocking.length === 0 && qaDismissedList.length > 0
+          ? ` (${pickReportCopy(locale, "original verdict was FAIL, allowed to pass after major defect dismissal", "verdict gốc là FAIL, được cho qua sau khi bác bỏ lỗi major bằng bằng chứng workspace", "元判定は FAIL ですが major 不具合の却下により通過")})`
+          : "";
       issuesAndNotes.push(
-        `[QA Tester: ${state.qaReport.verdict}] ${qaPassed}/${state.qaReport.testsRun.length} ${pickReportCopy(locale, "test(s) passed", "test đạt", "テスト合格")}${qaBlocking.length > 0 ? `, ${qaBlocking.length} ${pickReportCopy(locale, "blocking defect(s)", "lỗi nghiêm trọng", "重大な不具合")}` : ""}${state.qaReport.summary ? ` · ${state.qaReport.summary.slice(0, 200)}` : ""}`
+        `[QA Tester: ${state.qaReport.verdict}] ${qaPassed}/${qaTests.length} ${pickReportCopy(locale, "test(s) passed", "test đạt", "テスト合格")}${qaBlocking.length > 0 ? `, ${qaBlocking.length} ${pickReportCopy(locale, "blocking defect(s)", "lỗi nghiêm trọng", "重大な不具合")}` : ""}${dismissedNote}${overrideNote}${state.qaReport.summary ? ` · ${state.qaReport.summary.slice(0, 200)}` : ""}`
+      );
+    } else if (qaDismissedList.length > 0) {
+      issuesAndNotes.push(
+        `[QA Tester] ${qaDismissedList.length} ${pickReportCopy(locale, "defect(s) dismissed by Review", "lỗi đã được Review bác bỏ", "件をレビューで却下済")}: ${qaDismissedList.map((d) => d.id).join(", ")}`
       );
     }
     if (state.qaReport.unverifiedExecution) {
@@ -321,7 +336,7 @@ export function formatRunReportMarkdown(
   } else {
     for (const w of report.workDone) {
       const filesSuffix = w.changedFiles.length > 0 ? ` (\`${w.changedFiles.join("`, `")}\`)` : "";
-      lines.push(`- **[${w.taskId}]** ${w.title} — \`${w.status}\`${filesSuffix}`);
+      lines.push(`- **[${w.taskId}]** ${w.title} · \`${w.status}\`${filesSuffix}`);
       if (w.summary) lines.push(`  - ${w.summary}`);
       if (w.error) lines.push(`  - Error: ${w.error}`);
     }
@@ -378,13 +393,16 @@ export function formatQaReportMarkdown(
   report: QaTestReport,
   locale: UiLocale = "en"
 ): string {
-  const passedCount = report.testsRun.filter((t) => t.passed).length;
-  const dismissed = new Set(report.dismissedDefectIds || []);
+  const testsRun = Array.isArray(report.testsRun) ? report.testsRun : [];
+  const edgeCasesChecked = Array.isArray(report.edgeCasesChecked) ? report.edgeCasesChecked : [];
+  const defects = Array.isArray(report.defects) ? report.defects : [];
+  const passedCount = testsRun.filter((t) => t.passed).length;
+  const dismissed = new Set(Array.isArray(report.dismissedDefectIds) ? report.dismissedDefectIds : []);
   const title = pickReportCopy(locale, "QA Test Report", "Báo cáo Kiểm thử QA", "QA テストレポート");
   const lines: string[] = [
     `# ${title}: \`${state.runId}\``,
     "",
-    `- **Verdict**: \`${report.verdict}\` (${passedCount}/${report.testsRun.length} ${pickReportCopy(locale, "test(s) passed", "test đạt", "テスト合格")})`,
+    `- **Verdict**: \`${report.verdict}\` (${passedCount}/${testsRun.length} ${pickReportCopy(locale, "test(s) passed", "test đạt", "テスト合格")})`,
   ];
   if (report.round) {
     lines.push(`- **${pickReportCopy(locale, "Round", "Vòng", "ラウンド")}**: ${report.round}`);
@@ -407,12 +425,12 @@ export function formatQaReportMarkdown(
   }
 
   lines.push(
-    `## ${pickReportCopy(locale, "Tests Run", "Các bài test đã chạy", "実行したテスト")} (${passedCount}/${report.testsRun.length})`
+    `## ${pickReportCopy(locale, "Tests Run", "Các bài test đã chạy", "実行したテスト")} (${passedCount}/${testsRun.length})`
   );
-  if (report.testsRun.length === 0) {
+  if (testsRun.length === 0) {
     lines.push(`- ${pickReportCopy(locale, "No tests recorded.", "Không có bài test nào được ghi nhận.", "テスト記録はありません。")}`);
   } else {
-    for (const tr of report.testsRun) {
+    for (const tr of testsRun) {
       const badge = tr.passed ? "PASS" : "FAIL";
       lines.push(`- **[${badge}]** ${tr.name}${tr.command ? ` (\`${tr.command}\`)` : ""}`);
       if (tr.details) lines.push(`  - ${tr.details}`);
@@ -421,24 +439,24 @@ export function formatQaReportMarkdown(
   lines.push("");
 
   lines.push(
-    `## ${pickReportCopy(locale, "Edge Cases Checked", "Trường hợp biên đã kiểm tra", "確認したエッジケース")} (${report.edgeCasesChecked.length})`
+    `## ${pickReportCopy(locale, "Edge Cases Checked", "Trường hợp biên đã kiểm tra", "確認したエッジケース")} (${edgeCasesChecked.length})`
   );
-  if (report.edgeCasesChecked.length === 0) {
+  if (edgeCasesChecked.length === 0) {
     lines.push(`- ${pickReportCopy(locale, "None listed.", "Không có.", "記載なし。")}`);
   } else {
-    for (const ec of report.edgeCasesChecked) {
+    for (const ec of edgeCasesChecked) {
       lines.push(`- ${ec}`);
     }
   }
   lines.push("");
 
   lines.push(
-    `## ${pickReportCopy(locale, "Defects Found", "Lỗi phát hiện", "検出された不具合")} (${report.defects.length})`
+    `## ${pickReportCopy(locale, "Defects Found", "Lỗi phát hiện", "検出された不具合")} (${defects.length})`
   );
-  if (report.defects.length === 0) {
+  if (defects.length === 0) {
     lines.push(`- ${pickReportCopy(locale, "No defects reported.", "Không phát hiện lỗi.", "不具合は報告されていません。")}`);
   } else {
-    for (const d of report.defects) {
+    for (const d of defects) {
       const statusTag = dismissed.has(d.id)
         ? ` [${pickReportCopy(locale, "DISMISSED", "ĐÃ BÁC BỎ", "却下済")}]`
         : "";
@@ -612,18 +630,23 @@ export function buildDebugLogMarkdown(
     }
   }
   if (state.qaReport) {
-    const qaPassed = state.qaReport.testsRun.filter((t) => t.passed).length;
+    const qaTests = Array.isArray(state.qaReport.testsRun) ? state.qaReport.testsRun : [];
+    const qaDefects = Array.isArray(state.qaReport.defects) ? state.qaReport.defects : [];
+    const qaDismissed = Array.isArray(state.qaReport.dismissedDefectIds)
+      ? state.qaReport.dismissedDefectIds
+      : [];
+    const qaPassed = qaTests.filter((t) => t.passed).length;
     const qaFlags = [
       state.qaReport.stale ? "stale" : "",
       state.qaReport.unverifiedExecution ? "unverifiedExecution" : "",
     ].filter(Boolean);
     lines.push(
       "",
-      `### QA Tester (${state.qaReport.verdict} · ${qaPassed}/${state.qaReport.testsRun.length} tests${qaFlags.length > 0 ? ` · ${qaFlags.join(", ")}` : ""})`
+      `### QA Tester (${state.qaReport.verdict} · ${qaPassed}/${qaTests.length} tests${qaFlags.length > 0 ? ` · ${qaFlags.join(", ")}` : ""})`
     );
     if (state.qaReport.summary) lines.push(`- summary: ${state.qaReport.summary}`);
-    for (const d of state.qaReport.defects) {
-      const dismissedTag = (state.qaReport.dismissedDefectIds || []).includes(d.id) ? " [DISMISSED]" : "";
+    for (const d of qaDefects) {
+      const dismissedTag = qaDismissed.includes(d.id) ? " [DISMISSED]" : "";
       lines.push(`- [${d.severity}] ${d.id} (${d.area})${dismissedTag}: ${d.actual} (expected: ${d.expected})`);
     }
   }

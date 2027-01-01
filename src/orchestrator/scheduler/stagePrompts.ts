@@ -57,12 +57,14 @@ export function buildCraftsmanshipRulesBlock(): string {
 
 export function formatQaReportSummaryForPrompt(qa?: QaTestReport): string {
   if (!qa) return "";
-  const passedTests = qa.testsRun.filter((t) => t.passed).length;
+  const testsRun = Array.isArray(qa.testsRun) ? qa.testsRun : [];
+  const defects = Array.isArray(qa.defects) ? qa.defects : [];
+  const passedTests = testsRun.filter((t) => t.passed).length;
   const dismissed = new Set(qa.dismissedDefectIds || []);
   const roundLabel = qa.round ? ` round=${qa.round}` : "";
   const staleTag = qa.stale ? " [STALE - not yet re-tested after latest edits]" : "";
   const lines: string[] = [
-    `QA Test Engineer report:${roundLabel} verdict=${qa.verdict} (${passedTests}/${qa.testsRun.length} test(s) passed)${staleTag}`,
+    `QA Test Engineer report:${roundLabel} verdict=${qa.verdict} (${passedTests}/${testsRun.length} test(s) passed)${staleTag}`,
   ];
   if (qa.unverifiedExecution) {
     lines.push(
@@ -70,11 +72,11 @@ export function formatQaReportSummaryForPrompt(qa?: QaTestReport): string {
     );
   }
   if (qa.summary) lines.push(`QA summary: ${qa.summary.slice(0, 500)}`);
-  const failedTests = qa.testsRun.filter((t) => !t.passed);
+  const failedTests = testsRun.filter((t) => !t.passed);
   for (const ft of failedTests.slice(0, 8)) {
     lines.push(`- [FAILED TEST] ${ft.name}${ft.command ? ` (${ft.command})` : ""}: ${ft.details.slice(0, 260)}`);
   }
-  const blockingDefects = qa.defects.filter(
+  const blockingDefects = defects.filter(
     (d) => (d.severity === "blocker" || d.severity === "major") && !dismissed.has(d.id)
   );
   for (const d of blockingDefects.slice(0, 10)) {
@@ -82,7 +84,7 @@ export function formatQaReportSummaryForPrompt(qa?: QaTestReport): string {
       `- [QA ${d.severity}] ${d.id} (${d.area}): actual=${d.actual.slice(0, 240)} | expected=${d.expected.slice(0, 200)} | repro=${d.reproSteps.slice(0, 200)}${d.suggestedFix ? ` | suggestedFix=${d.suggestedFix.slice(0, 200)}` : ""}`
     );
   }
-  const dismissedDefects = qa.defects.filter((d) => dismissed.has(d.id));
+  const dismissedDefects = defects.filter((d) => dismissed.has(d.id));
   for (const d of dismissedDefects.slice(0, 6)) {
     lines.push(`- [QA DISMISSED] ${d.id} (${d.area}): dismissed with verified workspace evidence`);
   }
@@ -185,11 +187,28 @@ export function writeSharedBriefingFile(targetPath: string, state: RunState): vo
     lines.push("");
   }
   if (state.qaReport) {
-    const qaPassed = state.qaReport.testsRun.filter((t) => t.passed).length;
-    lines.push(`## QA Testing (${state.qaReport.verdict} · ${qaPassed}/${state.qaReport.testsRun.length} tests)`);
+    const testsRun = Array.isArray(state.qaReport.testsRun) ? state.qaReport.testsRun : [];
+    const defects = Array.isArray(state.qaReport.defects) ? state.qaReport.defects : [];
+    const dismissed = new Set(state.qaReport.dismissedDefectIds || []);
+    const qaPassed = testsRun.filter((t) => t.passed).length;
+    const qaFlags = [
+      state.qaReport.round ? `round ${state.qaReport.round}` : "",
+      state.qaReport.stale ? "STALE" : "",
+      state.qaReport.unverifiedExecution ? "unverifiedExecution" : "",
+    ].filter(Boolean);
+    lines.push(
+      `## QA Testing (${state.qaReport.verdict} · ${qaPassed}/${testsRun.length} tests${qaFlags.length > 0 ? ` · ${qaFlags.join(" · ")}` : ""})`
+    );
+    if (state.qaReport.stale) {
+      lines.push("- [STALE] Code changed after this QA run and has not been re-tested yet.");
+    }
+    if (state.qaReport.unverifiedExecution) {
+      lines.push("- [unverifiedExecution] QA reported command tests without executing any run_command tool.");
+    }
     if (state.qaReport.summary) lines.push(state.qaReport.summary);
-    for (const d of state.qaReport.defects.slice(0, 8)) {
-      lines.push(`- [${d.severity}] ${d.id} ${d.area}: ${d.actual} (expected: ${d.expected})`);
+    for (const d of defects.slice(0, 8)) {
+      const dismissedTag = dismissed.has(d.id) ? " [DISMISSED]" : "";
+      lines.push(`- [${d.severity}] ${d.id}${dismissedTag} ${d.area}: ${d.actual} (expected: ${d.expected})`);
     }
     lines.push("");
   }

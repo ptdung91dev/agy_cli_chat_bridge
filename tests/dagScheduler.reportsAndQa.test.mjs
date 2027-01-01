@@ -1274,4 +1274,730 @@ describe("DagScheduler reports, watchdog, requeue & QA tester", () => {
       fs.rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  it("covers R1 hasUnresolvedQaFailure truth table, R2 stale/stagnation/G8 guards, R3 Continue node anti-collision, and R4 briefing/report sync", async () => {
+    const {
+      DagScheduler,
+      buildDebugLogMarkdown,
+      buildRunFinalReport,
+      formatQaReportMarkdown,
+      formatRunReportMarkdown,
+    } = await loadBundledModule(
+      "src/orchestrator/dagScheduler.ts"
+    );
+    const { hasUnresolvedQaFailure } = await loadBundledModule(
+      "src/orchestrator/scheduler/verifyAndReviewStages.ts"
+    );
+    const { writeSharedBriefingFile, formatQaReportSummaryForPrompt } = await loadBundledModule(
+      "src/orchestrator/scheduler/stagePrompts.ts"
+    );
+
+    // R1: Truth table for hasUnresolvedQaFailure
+    // (a) !qaReport -> false
+    assert.equal(hasUnresolvedQaFailure(undefined), false);
+    assert.equal(hasUnresolvedQaFailure(null), false);
+
+    // (b) unresolved blocker / major -> true
+    assert.equal(
+      hasUnresolvedQaFailure({
+        verdict: "PASS",
+        summary: "",
+        testsRun: [{ name: "t", passed: true, details: "ok" }],
+        defects: [{ id: "QA-B1", severity: "blocker", area: "a.ts", reproSteps: "r", expected: "e", actual: "a" }],
+        edgeCasesChecked: [],
+        executedAt: "",
+      }),
+      true
+    );
+    assert.equal(
+      hasUnresolvedQaFailure({
+        verdict: "PASS",
+        summary: "",
+        testsRun: [{ name: "t", passed: true, details: "ok" }],
+        defects: [{ id: "QA-M1", severity: "major", area: "a.ts", reproSteps: "r", expected: "e", actual: "a" }],
+        edgeCasesChecked: [],
+        executedAt: "",
+      }),
+      true
+    );
+    assert.equal(
+      hasUnresolvedQaFailure({
+        verdict: "FAIL",
+        summary: "",
+        testsRun: [{ name: "t", passed: false, details: "bad" }],
+        defects: [
+          { id: "QA-M1", severity: "major", area: "a.ts", reproSteps: "r", expected: "e", actual: "a" },
+          { id: "QA-M2", severity: "major", area: "a.ts", reproSteps: "r", expected: "e", actual: "b" },
+        ],
+        dismissedDefectIds: ["QA-M1"],
+        edgeCasesChecked: [],
+        executedAt: "",
+      }),
+      true
+    );
+    // Blocker stays blocking even if id is present in dismissedDefectIds
+    assert.equal(
+      hasUnresolvedQaFailure({
+        verdict: "FAIL",
+        summary: "",
+        testsRun: [],
+        defects: [{ id: "QA-B2", severity: "blocker", area: "a.ts", reproSteps: "r", expected: "e", actual: "crash" }],
+        dismissedDefectIds: ["QA-B2"],
+        edgeCasesChecked: [],
+        executedAt: "",
+      }),
+      true
+    );
+
+    // (c) >=1 blocker/major and ALL are major dismissed -> false even with verdict=FAIL and testsRun passed=false
+    assert.equal(
+      hasUnresolvedQaFailure({
+        verdict: "FAIL",
+        summary: "false positive",
+        testsRun: [{ name: "flaky", command: "npm test", passed: false, details: "false positive" }],
+        defects: [{ id: "QA-M1", severity: "major", area: "a.ts", reproSteps: "r", expected: "e", actual: "a" }],
+        dismissedDefectIds: ["QA-M1"],
+        edgeCasesChecked: [],
+        executedAt: "",
+      }),
+      false
+    );
+
+    // (d) no blocker/major (empty or minor only) -> true if verdict=FAIL or testsRun passed=false
+    assert.equal(
+      hasUnresolvedQaFailure({
+        verdict: "FAIL",
+        summary: "failed without defect list",
+        testsRun: [],
+        defects: [],
+        edgeCasesChecked: [],
+        executedAt: "",
+      }),
+      true
+    );
+    assert.equal(
+      hasUnresolvedQaFailure({
+        verdict: "FAIL",
+        summary: "minor only but verdict FAIL",
+        testsRun: [{ name: "t", passed: true, details: "ok" }],
+        defects: [{ id: "QA-MIN", severity: "minor", area: "a.ts", reproSteps: "r", expected: "e", actual: "a" }],
+        edgeCasesChecked: [],
+        executedAt: "",
+      }),
+      true
+    );
+    assert.equal(
+      hasUnresolvedQaFailure({
+        verdict: "PASS",
+        summary: "test failed despite PASS verdict",
+        testsRun: [{ name: "edge-null", command: "node t.js", passed: false, details: "AssertionError" }],
+        defects: [],
+        edgeCasesChecked: [],
+        executedAt: "",
+      }),
+      true
+    );
+    assert.equal(
+      hasUnresolvedQaFailure({
+        verdict: "PASS",
+        summary: "all good",
+        testsRun: [{ name: "ok-test", passed: true, details: "ok" }],
+        defects: [{ id: "QA-MIN", severity: "minor", area: "a.ts", reproSteps: "r", expected: "e", actual: "a" }],
+        edgeCasesChecked: [],
+        executedAt: "",
+      }),
+      false
+    );
+
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "agy-qa-core-fixes-"));
+    try {
+      const targetRel = "src/core.ts";
+      fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+      fs.writeFileSync(path.join(ws, targetRel), "export const x = 1;\n", "utf8");
+
+      const makeSpec = (runId, opts = {}) => ({
+        runId,
+        version: 1,
+        originalRequest: "Fix core logic",
+        interpretation: "Fix edge case",
+        goals: ["Pass all QA tests"],
+        nonGoals: [],
+        assumptions: [],
+        requirements: [
+          {
+            id: "R1",
+            text: "Core works",
+            priority: "must",
+            changeLocations: [{ path: targetRel, kind: "modify" }],
+            acceptance: [{ id: "AC1", how: "command", check: "Test-Path -LiteralPath 'src/core.ts'", expect: "exists" }],
+          },
+        ],
+        constraints: [],
+        sharedFiles: [],
+        openQuestions: [],
+        ...(opts.skipFinalAcceptor
+          ? {
+              complexity: {
+                tier: "small",
+                score: 2,
+                reason: "simple",
+                skipSpecReview: true,
+                skipPlanner: true,
+                skipFinalAcceptor: true,
+              },
+            }
+          : {}),
+      });
+
+      const sched = new DagScheduler({
+        workspaceRoot: ws,
+        callbacks: { getLocale: () => "vi" },
+      });
+
+      // R1 runtime: verdict=FAIL + failed test with 0 defects blocks convergence,
+      // injects failed test into fix-r1 brief AND into escalation message at round limit
+      const stFailNoDefect = makeBaseRunState(ws, "run-qa-verdict-fail-nodefect");
+      fs.mkdirSync(sched.getRunDir(stFailNoDefect.runId), { recursive: true });
+      stFailNoDefect.stage = "G7_REVIEW";
+      stFailNoDefect.flowTier = "medium";
+      stFailNoDefect.reviewRound = 0;
+      stFailNoDefect.maxReviewRounds = 2;
+      stFailNoDefect.touchedFiles = [targetRel];
+      stFailNoDefect.spec = makeSpec(stFailNoDefect.runId);
+      stFailNoDefect.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stFailNoDefect.qaRoundsCompleted = 2;
+      stFailNoDefect.qaReport = {
+        verdict: "FAIL",
+        summary: "Smoke test failed without defect entry",
+        testsRun: [{ name: "null-check", command: "node check.js", passed: false, details: "TypeError thrown" }],
+        defects: [],
+        edgeCasesChecked: ["null"],
+        executedAt: new Date().toISOString(),
+        round: 1,
+      };
+      let capturedFixBrief = "";
+      sched.runner.run = async (opts) => {
+        if (opts.taskId === "fix-r1") {
+          capturedFixBrief = opts.prompt;
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            report: { status: "DONE", summary: "noop", changedFiles: [], checksRun: [], risks: [] },
+          };
+        }
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          structuredOutput: { findings: [] },
+        };
+      };
+      assert.equal(await sched.runReviewStage(stFailNoDefect, "w", "r"), false);
+      assert.match(capturedFixBrief, /\[QA FAILED TEST\] null-check \(node check\.js\): TypeError thrown/);
+      const esc = stFailNoDefect.escalations.at(-1);
+      assert.ok(esc);
+      assert.match(esc.message, /\[QA FAILED TEST\] null-check/);
+
+      // R1 runtime: dismissed major with verdict=FAIL + failed test logs clear note in ledger
+      const stDismissOverride = makeBaseRunState(ws, "run-qa-dismiss-override");
+      fs.mkdirSync(sched.getRunDir(stDismissOverride.runId), { recursive: true });
+      stDismissOverride.stage = "G7_REVIEW";
+      stDismissOverride.flowTier = "medium";
+      stDismissOverride.reviewRound = 0;
+      stDismissOverride.maxReviewRounds = 1;
+      stDismissOverride.touchedFiles = [targetRel];
+      stDismissOverride.spec = makeSpec(stDismissOverride.runId);
+      stDismissOverride.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stDismissOverride.qaReport = {
+        verdict: "FAIL",
+        summary: "False alarm major",
+        testsRun: [{ name: "t-fp", command: "node fp.js", passed: false, details: "false positive" }],
+        defects: [{ id: "QA-FP1", severity: "major", area: targetRel, reproSteps: "r", expected: "e", actual: "a" }],
+        edgeCasesChecked: [],
+        executedAt: new Date().toISOString(),
+        round: 1,
+      };
+      sched.runner.run = async () => ({
+        exitCode: 0,
+        timedOut: false,
+        quotaExceeded: false,
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+        structuredOutput: {
+          findings: [],
+          dismissedQaDefects: [{ id: "QA-FP1", evidence: `Verified directly in ${targetRel}:1` }],
+        },
+      });
+      assert.equal(await sched.runReviewStage(stDismissOverride, "w", "r"), true);
+      const overrideLedger = fs.readFileSync(path.join(sched.getRunDir(stDismissOverride.runId), "ledger.md"), "utf8");
+      assert.match(overrideLedger, /QA-FP1/);
+      assert.match(overrideLedger, /original verdict=FAIL/);
+
+      // R2: Stale QA report at convergence branch calls delta re-test directly (no empty fix-r1)
+      const stStaleBudget = makeBaseRunState(ws, "run-qa-stale-direct");
+      fs.mkdirSync(sched.getRunDir(stStaleBudget.runId), { recursive: true });
+      stStaleBudget.stage = "G7_REVIEW";
+      stStaleBudget.flowTier = "medium";
+      stStaleBudget.reviewRound = 0;
+      stStaleBudget.maxReviewRounds = 2;
+      stStaleBudget.touchedFiles = [targetRel];
+      stStaleBudget.spec = makeSpec(stStaleBudget.runId);
+      stStaleBudget.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stStaleBudget.qaRoundsCompleted = 1;
+      stStaleBudget.qaConversationId = "conv-stale-1";
+      stStaleBudget.qaReport = {
+        verdict: "PASS",
+        summary: "Prior pass now stale",
+        testsRun: [{ name: "smoke", passed: true, details: "ok" }],
+        defects: [],
+        edgeCasesChecked: [],
+        executedAt: new Date().toISOString(),
+        round: 1,
+        stale: true,
+      };
+      const staleCalls = [];
+      let staleResumeId = "";
+      sched.runner.run = async (opts) => {
+        staleCalls.push(opts.taskId);
+        if (opts.taskId === "qa-tester-r2") {
+          staleResumeId = opts.resumeConversationId || "";
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            conversationId: "conv-stale-1",
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: {
+              verdict: "PASS",
+              summary: "Delta re-test passed",
+              testsRun: [{ name: "smoke", passed: true, details: "ok" }],
+              defects: [],
+              edgeCasesChecked: ["stale-check"],
+            },
+          };
+        }
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          structuredOutput: { findings: [] },
+        };
+      };
+      assert.equal(await sched.runReviewStage(stStaleBudget, "w", "r"), true);
+      assert.deepEqual(staleCalls, ["review-r1", "qa-tester-r2"]);
+      assert.equal(staleResumeId, "conv-stale-1");
+      assert.equal(stStaleBudget.qaReport.stale, false);
+      assert.equal(stStaleBudget.tasks.some((t) => t.task.id.startsWith("fix-")), false);
+
+      // R2: Stale QA report in small tier with remaining budget runs delta re-test; if it fails, does NOT converge
+      const stStaleSmall = makeBaseRunState(ws, "run-qa-stale-small");
+      fs.mkdirSync(sched.getRunDir(stStaleSmall.runId), { recursive: true });
+      stStaleSmall.stage = "G7_REVIEW";
+      stStaleSmall.flowTier = "small";
+      stStaleSmall.reviewRound = 0;
+      stStaleSmall.maxReviewRounds = 1;
+      stStaleSmall.touchedFiles = [targetRel];
+      stStaleSmall.spec = makeSpec(stStaleSmall.runId);
+      stStaleSmall.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stStaleSmall.qaRoundsCompleted = 0;
+      stStaleSmall.qaReport = {
+        verdict: "PASS",
+        summary: "Stale small run",
+        testsRun: [{ name: "smoke", passed: true, details: "ok" }],
+        defects: [],
+        edgeCasesChecked: [],
+        executedAt: new Date().toISOString(),
+        round: 1,
+        stale: true,
+      };
+      const smallStaleCalls = [];
+      sched.runner.run = async (opts) => {
+        smallStaleCalls.push(opts.taskId);
+        if (opts.taskId === "qa-tester-r2") {
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: {
+              verdict: "FAIL",
+              summary: "Regression found",
+              testsRun: [{ name: "smoke", passed: false, details: "boom" }],
+              defects: [{ id: "QA-REG1", severity: "major", area: targetRel, reproSteps: "r", expected: "e", actual: "boom" }],
+              edgeCasesChecked: [],
+            },
+          };
+        }
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          structuredOutput: { findings: [] },
+        };
+      };
+      assert.equal(await sched.runReviewStage(stStaleSmall, "w", "r"), false);
+      assert.deepEqual(smallStaleCalls, ["review-r1", "qa-tester-r2"]);
+      assert.equal(stStaleSmall.stage, "WAITING_USER");
+
+      // R2: Stale QA report when max QA rounds reached converges with [STALE - max QA rounds reached] in ledger
+      const stStaleCapped = makeBaseRunState(ws, "run-qa-stale-capped");
+      fs.mkdirSync(sched.getRunDir(stStaleCapped.runId), { recursive: true });
+      stStaleCapped.stage = "G7_REVIEW";
+      stStaleCapped.flowTier = "small";
+      stStaleCapped.reviewRound = 0;
+      stStaleCapped.maxReviewRounds = 1;
+      stStaleCapped.touchedFiles = [targetRel];
+      stStaleCapped.spec = makeSpec(stStaleCapped.runId);
+      stStaleCapped.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stStaleCapped.qaRoundsCompleted = 1; // small tier maxQaRounds = 1
+      stStaleCapped.qaReport = {
+        verdict: "PASS",
+        summary: "Stale capped",
+        testsRun: [{ name: "smoke", passed: true, details: "ok" }],
+        defects: [],
+        edgeCasesChecked: [],
+        executedAt: new Date().toISOString(),
+        round: 1,
+        stale: true,
+      };
+      const cappedCalls = [];
+      sched.runner.run = async (opts) => {
+        cappedCalls.push(opts.taskId);
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          structuredOutput: { findings: [] },
+        };
+      };
+      assert.equal(await sched.runReviewStage(stStaleCapped, "w", "r"), true);
+      assert.deepEqual(cappedCalls, ["review-r1"]);
+      const cappedLedger = fs.readFileSync(path.join(sched.getRunDir(stStaleCapped.runId), "ledger.md"), "utf8");
+      assert.match(cappedLedger, /\[STALE - max QA rounds reached\]/);
+
+      // R2: Stagnation resets when fixer modifies files (qa-tester-r3 IS called after fix-r2 edits file)
+      const stStag = makeBaseRunState(ws, "run-qa-stagnation-reset");
+      fs.mkdirSync(sched.getRunDir(stStag.runId), { recursive: true });
+      stStag.stage = "G7_REVIEW";
+      stStag.flowTier = "large";
+      stStag.reviewRound = 0;
+      stStag.maxReviewRounds = 3;
+      stStag.touchedFiles = [targetRel];
+      stStag.spec = makeSpec(stStag.runId);
+      stStag.evidence = [
+        { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+      ];
+      stStag.qaRoundsCompleted = 0;
+      stStag.qaReport = {
+        verdict: "FAIL",
+        summary: "Repeating defect",
+        testsRun: [{ name: "t1", passed: false, details: "same" }],
+        defects: [{ id: "QA-S1", severity: "major", area: targetRel, reproSteps: "r", expected: "ok", actual: "still broken" }],
+        edgeCasesChecked: [],
+        executedAt: new Date().toISOString(),
+        round: 1,
+      };
+      const stagCalls = [];
+      let editCounter = 1;
+      sched.runner.run = async (opts) => {
+        stagCalls.push(opts.taskId);
+        if (opts.taskId === "fix-r1" || opts.taskId === "fix-r2") {
+          editCounter += 1;
+          fs.writeFileSync(path.join(ws, targetRel), `export const x = ${editCounter};\n`, "utf8");
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            report: { status: "DONE", summary: "edited", changedFiles: [targetRel], checksRun: [], risks: [] },
+          };
+        }
+        if (opts.taskId === "qa-tester-r2") {
+          // Identical defect -> triggers stagnation flag
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: {
+              verdict: "FAIL",
+              summary: "Same defect",
+              testsRun: [{ name: "t1", passed: false, details: "same" }],
+              defects: [{ id: "QA-S1", severity: "major", area: targetRel, reproSteps: "r", expected: "ok", actual: "still broken" }],
+              edgeCasesChecked: [],
+            },
+          };
+        }
+        if (opts.taskId === "qa-tester-r3") {
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: {
+              verdict: "PASS",
+              summary: "Resolved after fix-r2",
+              testsRun: [{ name: "t1", passed: true, details: "ok" }],
+              defects: [],
+              edgeCasesChecked: [],
+            },
+          };
+        }
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          structuredOutput: { findings: [] },
+        };
+      };
+      assert.equal(await sched.runReviewStage(stStag, "w", "r"), true);
+      assert.deepEqual(stagCalls, [
+        "review-r1",
+        "fix-r1",
+        "qa-tester-r2",
+        "review-r2",
+        "fix-r2",
+        "qa-tester-r3",
+        "review-r3",
+      ]);
+
+      // R2: G8 runFinalAcceptanceStage blocks fast-pass for small, skipFinalAcceptor, and isReadOnlyAudit
+      const g8Cases = [
+        { name: "small-unresolved", flowTier: "small", qaReport: { verdict: "FAIL", summary: "bad", testsRun: [], defects: [], edgeCasesChecked: [], executedAt: "" } },
+        { name: "skipAcceptor-unverified", flowTier: "medium", skipFinalAcceptor: true, qaReport: { verdict: "PASS", summary: "ok", testsRun: [], defects: [], edgeCasesChecked: [], executedAt: "", unverifiedExecution: true } },
+        { name: "readOnlyAudit-stale", flowTier: "small", isReadOnlyAudit: true, qaReport: { verdict: "PASS", summary: "ok", testsRun: [], defects: [], edgeCasesChecked: [], executedAt: "", stale: true } },
+      ];
+      for (const tc of g8Cases) {
+        const stG8 = makeBaseRunState(ws, `run-g8-${tc.name}`);
+        fs.mkdirSync(sched.getRunDir(stG8.runId), { recursive: true });
+        stG8.stage = "G8_ACCEPT";
+        stG8.flowTier = tc.flowTier;
+        stG8.touchedFiles = tc.isReadOnlyAudit ? [] : [targetRel];
+        stG8.spec = makeSpec(stG8.runId, { skipFinalAcceptor: tc.skipFinalAcceptor });
+        stG8.evidence = [
+          { acId: "AC1", requirementId: "R1", how: "command", passed: true, exitCode: 0, outputSummary: "ok", checkedAt: "" },
+        ];
+        if (tc.isReadOnlyAudit) {
+          stG8.triage = {
+            category: "qa_or_audit",
+            strategy: "light_flow",
+            tier: "small",
+            shouldModifySourceCode: false,
+            riskSignals: [],
+            reason: "audit",
+            source: "ai",
+          };
+        }
+        stG8.qaReport = tc.qaReport;
+        let acceptorCalled = false;
+        sched.runner.run = async (opts) => {
+          if (opts.taskId === "final-acceptor") acceptorCalled = true;
+          return {
+            exitCode: 0,
+            timedOut: false,
+            quotaExceeded: false,
+            usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+            structuredOutput: { verdict: "PASS", intentCheck: "ok", summary: "checked", failedCriteria: [] },
+          };
+        };
+        assert.equal(await sched.runFinalAcceptanceStage(stG8, "r"), true);
+        assert.equal(acceptorCalled, true, `Expected final-acceptor to run for case ${tc.name}`);
+      }
+
+      // R3: Continue resets qaRoundsCompleted=0 without colliding with existing qa-tester / qa-tester-r2 nodes
+      const stCont = makeBaseRunState(ws, "run-qa-continue-nodes");
+      fs.mkdirSync(sched.getRunDir(stCont.runId), { recursive: true });
+      stCont.flowTier = "medium";
+      stCont.touchedFiles = [targetRel];
+      stCont.spec = makeSpec(stCont.runId);
+      stCont.qaConversationId = "conv-old-qa";
+      stCont.qaRoundsCompleted = 2;
+      stCont.qaReportHistory = [
+        {
+          verdict: "FAIL",
+          summary: "r1",
+          testsRun: [],
+          defects: [{ id: "QA-1", severity: "major", area: targetRel, reproSteps: "r", expected: "e", actual: "a1" }],
+          edgeCasesChecked: [],
+          executedAt: new Date().toISOString(),
+          round: 1,
+        },
+      ];
+      stCont.qaReport = {
+        verdict: "FAIL",
+        summary: "r2",
+        testsRun: [],
+        defects: [{ id: "QA-2", severity: "major", area: targetRel, reproSteps: "r", expected: "e", actual: "a2" }],
+        edgeCasesChecked: [],
+        executedAt: new Date().toISOString(),
+        round: 2,
+      };
+      stCont.agents = [
+        {
+          id: "qa-tester",
+          role: "tester",
+          title: "QA · Test Engineer",
+          waveIndex: 85,
+          status: "completed",
+          dependsOn: [],
+          ownedPaths: ["read-only"],
+          tokens: 100,
+          tools: [],
+          resultSummary: "round 1 kept",
+        },
+        {
+          id: "qa-tester-r2",
+          role: "tester",
+          title: "QA · Test Engineer (r2)",
+          waveIndex: 85,
+          status: "completed",
+          dependsOn: [],
+          ownedPaths: ["read-only"],
+          tokens: 150,
+          tools: [],
+          resultSummary: "round 2 kept",
+        },
+      ];
+      stCont.stage = "FAILED";
+      stCont.tasks = [
+        {
+          task: { id: "T1", title: "retry", role: "worker", requirementIds: ["R1"], dependsOn: [], ownedPaths: [targetRel], forbiddenPaths: [], brief: "b" },
+          waveIndex: 0,
+          status: "failed",
+          attempts: 1,
+          changedFiles: [],
+          tokensUsed: 1,
+        },
+      ];
+      sched.reconcileStateForContinue(stCont);
+      assert.equal(stCont.qaRoundsCompleted, 0);
+      assert.equal(stCont.qaReport.stale, true);
+
+      let contTaskId = "";
+      let contResume = "";
+      let contPrompt = "";
+      sched.runner.run = async (opts) => {
+        contTaskId = opts.taskId;
+        contResume = opts.resumeConversationId || "";
+        contPrompt = opts.prompt;
+        return {
+          exitCode: 0,
+          timedOut: false,
+          quotaExceeded: false,
+          conversationId: "conv-old-qa",
+          usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+          structuredOutput: {
+            verdict: "PASS",
+            summary: "r3 pass",
+            testsRun: [{ name: "t", passed: true, details: "ok" }],
+            defects: [],
+            edgeCasesChecked: [],
+          },
+        };
+      };
+      assert.equal(await sched.runQaTesterStage(stCont, "w", "r"), true);
+      assert.equal(contTaskId, "qa-tester-r3");
+      assert.equal(contResume, "conv-old-qa");
+      assert.match(contPrompt, /Follow the qa-tester skill\./);
+      assert.match(contPrompt, /QA-2/);
+      assert.equal(stCont.qaRoundsCompleted, 1);
+      assert.equal(stCont.qaReport.round, 3);
+      assert.equal(stCont.agents.find((a) => a.id === "qa-tester")?.resultSummary, "round 1 kept");
+      assert.equal(stCont.agents.find((a) => a.id === "qa-tester-r2")?.resultSummary, "round 2 kept");
+      assert.equal(stCont.agents.find((a) => a.id === "qa-tester-r3")?.status, "completed");
+
+      // R4: briefing.md and buildRunFinalReport sync + missing-array safety
+      const briefingPath = path.join(sched.getRunDir(stCont.runId), "briefing.md");
+      stCont.qaReport = {
+        verdict: "FAIL",
+        summary: "Dismissed major case",
+        testsRun: undefined,
+        defects: [
+          { id: "QA-D1", severity: "major", area: targetRel, reproSteps: "r", expected: "e", actual: "false alarm" },
+        ],
+        dismissedDefectIds: ["QA-D1"],
+        edgeCasesChecked: [],
+        executedAt: new Date().toISOString(),
+        round: 3,
+        stale: true,
+        unverifiedExecution: true,
+      };
+      writeSharedBriefingFile(briefingPath, stCont);
+      const briefingText = fs.readFileSync(briefingPath, "utf8");
+      assert.match(briefingText, /round 3/);
+      assert.match(briefingText, /STALE/);
+      assert.match(briefingText, /unverifiedExecution/);
+      assert.match(briefingText, /\[DISMISSED\]/);
+      assert.doesNotMatch(briefingText, /[—―–]/);
+
+      const promptSummary = formatQaReportSummaryForPrompt(stCont.qaReport);
+      assert.match(promptSummary, /\[QA DISMISSED\] QA-D1/);
+
+      const repVi = buildRunFinalReport(stCont, "vi");
+      assert.ok(repVi.issuesAndNotes.some((n) => n.includes("QA-D1") && n.includes("verdict gốc là FAIL")));
+      const repMdVi = formatRunReportMarkdown(stCont, repVi, "vi");
+      assert.match(repMdVi, /verdict gốc là FAIL/);
+      assert.doesNotMatch(repMdVi, /[—―–]/);
+
+      const repEn = buildRunFinalReport(stCont, "en");
+      assert.ok(repEn.issuesAndNotes.some((n) => n.includes("QA-D1") && n.includes("original verdict was FAIL")));
+
+      // Missing-array safety for formatQaReportMarkdown and buildDebugLogMarkdown
+      const partialQaReport = {
+        verdict: "FAIL",
+        summary: "Partial legacy QA report",
+        executedAt: new Date().toISOString(),
+        stale: true,
+      };
+      const partialQaMd = formatQaReportMarkdown(stCont, partialQaReport, "vi");
+      assert.match(partialQaMd, /Báo cáo Kiểm thử QA/);
+      assert.match(partialQaMd, /0\/0/);
+      assert.doesNotMatch(partialQaMd, /[—―–]/);
+
+      const partialDbg = buildDebugLogMarkdown({ ...stCont, qaReport: partialQaReport });
+      assert.match(partialDbg, /### QA Tester \(FAIL · 0\/0 tests · stale\)/);
+
+      // Failed tests with empty defects still surface on qaNode errorDetails/errorCount
+      const stTestOnlyFail = makeBaseRunState(ws, "run-qa-test-only-fail");
+      fs.mkdirSync(sched.getRunDir(stTestOnlyFail.runId), { recursive: true });
+      stTestOnlyFail.spec = stCont.spec;
+      stTestOnlyFail.touchedFiles = [targetRel];
+      stTestOnlyFail.flowTier = "medium";
+      sched.runner.run = async () => ({
+        exitCode: 0,
+        timedOut: false,
+        quotaExceeded: false,
+        usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+        structuredOutput: {
+          verdict: "FAIL",
+          summary: "Unit test failed with no defect entry",
+          testsRun: [{ name: "smoke", command: "npm test", passed: false, details: "exit 1" }],
+          defects: [],
+          edgeCasesChecked: [],
+        },
+      });
+      assert.equal(await sched.runQaTesterStage(stTestOnlyFail, "w", "r"), true);
+      const testOnlyQaNode = stTestOnlyFail.agents?.find((a) => a.id === "qa-tester");
+      assert.ok(testOnlyQaNode && (testOnlyQaNode.errorCount ?? 0) >= 1);
+      assert.ok((testOnlyQaNode.errorDetails || []).some((line) => line.includes("[FAILED TEST] smoke")));
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
 });

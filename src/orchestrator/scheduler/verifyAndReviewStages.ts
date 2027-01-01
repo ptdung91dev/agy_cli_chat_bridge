@@ -45,6 +45,137 @@ export function getUnresolvedBlockingQaDefects(qaReport?: QaTestReport): QaTestD
   );
 }
 
+/**
+ * Definitive QA hard-gate truth table:
+ * (a) returns false if !qaReport;
+ * (b) returns true if any blocker or major defect is not in dismissedDefectIds;
+ * (c) if there is at least one blocker/major defect and all of them are major defects
+ *     validly dismissed in dismissedDefectIds, returns false (pass) even when
+ *     verdict === 'FAIL' or testsRun contains passed === false;
+ * (d) if there are no blocker/major defects (defects empty or minor only),
+ *     returns true when verdict === 'FAIL' or any testsRun entry has passed === false.
+ */
+export function hasUnresolvedQaFailure(qaReport?: QaTestReport): boolean {
+  if (!qaReport) return false;
+  const defects = Array.isArray(qaReport.defects) ? qaReport.defects : [];
+  const dismissed = new Set(qaReport.dismissedDefectIds || []);
+  const blockingOrMajor = defects.filter(
+    (d) => d.severity === "blocker" || d.severity === "major"
+  );
+  if (blockingOrMajor.length > 0) {
+    const unresolved = blockingOrMajor.filter((d) => !dismissed.has(d.id));
+    if (unresolved.length > 0) return true;
+    // Blocker defects cannot be dismissed; only dismissed major defects may clear the gate.
+    if (blockingOrMajor.some((d) => d.severity === "blocker")) return true;
+    return false;
+  }
+  if (qaReport.verdict === "FAIL") return true;
+  const testsRun = Array.isArray(qaReport.testsRun) ? qaReport.testsRun : [];
+  return testsRun.some((t) => !t.passed);
+}
+
+function buildQaFailureLines(qaReport?: QaTestReport): string[] {
+  if (!qaReport || !hasUnresolvedQaFailure(qaReport)) return [];
+  const lines: string[] = [];
+  const unresolvedDefects = getUnresolvedBlockingQaDefects(qaReport);
+  for (const d of unresolvedDefects) {
+    lines.push(
+      `- [QA ${d.severity}] ${d.id} (${d.area}): actual=${d.actual} | expected=${d.expected} | repro=${d.reproSteps}${d.suggestedFix ? ` -> ${d.suggestedFix}` : ""}`
+    );
+  }
+  const testsRun = Array.isArray(qaReport.testsRun) ? qaReport.testsRun : [];
+  const failedTests = testsRun.filter((t) => !t.passed);
+  for (const t of failedTests) {
+    lines.push(
+      `- [QA FAILED TEST] ${t.name}${t.command ? ` (${t.command})` : ""}: ${t.details || "failed"}`
+    );
+  }
+  if (lines.length === 0 && qaReport.verdict === "FAIL") {
+    lines.push(
+      `- [QA FAIL] verdict=FAIL: ${(qaReport.summary || "QA tester reported FAIL without defect details.").slice(0, 300)}`
+    );
+  }
+  return lines;
+}
+
+function buildQaFailureSignature(qaReport?: QaTestReport): string {
+  if (!qaReport) return "";
+  const blocking = getUnresolvedBlockingQaDefects(qaReport);
+  if (blocking.length > 0) {
+    return blocking
+      .map((d) => `${d.id}:${d.area}:${d.actual}`)
+      .sort()
+      .join("|");
+  }
+  if (!hasUnresolvedQaFailure(qaReport)) return "";
+  const failedTests = (Array.isArray(qaReport.testsRun) ? qaReport.testsRun : [])
+    .filter((t) => !t.passed)
+    .map((t) => `test:${t.name}:${t.details}`)
+    .sort();
+  return failedTests.length > 0 ? failedTests.join("|") : `verdict:${qaReport.verdict}`;
+}
+
+function getDismissedOverrideNote(qaReport?: QaTestReport): string {
+  if (!qaReport || hasUnresolvedQaFailure(qaReport)) return "";
+  const defects = Array.isArray(qaReport.defects) ? qaReport.defects : [];
+  const dismissed = new Set(qaReport.dismissedDefectIds || []);
+  const dismissedMajorIds = defects
+    .filter((d) => d.severity === "major" && dismissed.has(d.id))
+    .map((d) => d.id);
+  const hasFailedTest = (Array.isArray(qaReport.testsRun) ? qaReport.testsRun : []).some(
+    (t) => !t.passed
+  );
+  if (dismissedMajorIds.length > 0 && (qaReport.verdict === "FAIL" || hasFailedTest)) {
+    return ` (dismissed major QA defect(s): ${dismissedMajorIds.join(", ")}; original verdict=${qaReport.verdict}${hasFailedTest ? ", with failing test entry" : ""})`;
+  }
+  return "";
+}
+
+function resolveNextQaRoundAndId(
+  state: RunState,
+  requestedRound?: number
+): { roundNum: number; qaId: string } {
+  let maxRecordedRound = 0;
+  if (state.qaReport) {
+    maxRecordedRound = Math.max(
+      maxRecordedRound,
+      typeof state.qaReport.round === "number" && Number.isFinite(state.qaReport.round)
+        ? state.qaReport.round
+        : 1
+    );
+  }
+  for (const hist of state.qaReportHistory || []) {
+    maxRecordedRound = Math.max(
+      maxRecordedRound,
+      typeof hist?.round === "number" && Number.isFinite(hist.round) ? hist.round : 1
+    );
+  }
+  const existingIds = new Set<string>();
+  for (const ag of state.agents || []) {
+    existingIds.add(ag.id);
+    if (ag.id === "qa-tester") {
+      maxRecordedRound = Math.max(maxRecordedRound, 1);
+    } else {
+      const m = /^qa-tester-r(\d+)$/.exec(ag.id);
+      if (m) {
+        maxRecordedRound = Math.max(maxRecordedRound, Number(m[1]));
+      }
+    }
+  }
+  let roundNum = Math.max(
+    requestedRound ?? 0,
+    maxRecordedRound + 1,
+    (state.qaRoundsCompleted ?? 0) + 1
+  );
+  if (roundNum < 1) roundNum = 1;
+  let qaId = roundNum <= 1 ? "qa-tester" : `qa-tester-r${roundNum}`;
+  while (existingIds.has(qaId)) {
+    roundNum += 1;
+    qaId = `qa-tester-r${roundNum}`;
+  }
+  return { roundNum, qaId };
+}
+
 export function verifyDismissedQaDefectEvidence(evidence: string, workspaceRoot: string): boolean {
   const text = String(evidence || "").trim();
   if (text.length < 8) return false;
@@ -91,9 +222,14 @@ export async function runQaTesterStage(
   }
   const testerModel =
     strategy.preferReviewerModel && reviewerModel ? reviewerModel : workerModel;
-  const roundNum = opts?.retestRound ?? (state.qaRoundsCompleted ?? 0) + 1;
-  const isRetest = roundNum > 1;
-  const qaId = roundNum <= 1 ? "qa-tester" : `qa-tester-r${roundNum}`;
+  const { roundNum, qaId } = resolveNextQaRoundAndId(state, opts?.retestRound);
+  const isRetest = roundNum > 1 || Boolean(state.qaReport?.stale);
+  const priorDefects =
+    opts?.priorDefects !== undefined
+      ? opts.priorDefects
+      : state.qaReport?.stale
+      ? getUnresolvedBlockingQaDefects(state.qaReport)
+      : [];
   const waveIndex = opts?.reviewRound ? 100 + (opts.reviewRound - 1) * 2 + 1.5 : 85;
   ctx.upsertAgent(state, {
     id: qaId,
@@ -108,9 +244,9 @@ export async function runQaTesterStage(
     ownedPaths: ["read-only"],
     directiveSummary: isRetest
       ? ctx.escCopy(
-          `Delta QA re-test round ${roundNum} (${(opts?.priorDefects || []).length} prior defect(s))`,
-          `Kiểm thử lại QA vòng ${roundNum} (${(opts?.priorDefects || []).length} lỗi cũ)`,
-          `QA 差分再テスト r${roundNum} (${(opts?.priorDefects || []).length} 件)`
+          `Delta QA re-test round ${roundNum} (${priorDefects.length} prior defect(s))`,
+          `Kiểm thử lại QA vòng ${roundNum} (${priorDefects.length} lỗi cũ)`,
+          `QA 差分再テスト r${roundNum} (${priorDefects.length} 件)`
         )
       : ctx.escCopy(
           `Independent QA testing [${strategy.mode}] (${state.touchedFiles.length} file(s))`,
@@ -168,15 +304,23 @@ export async function runQaTesterStage(
       : strategy.mode === "full"
       ? "QA depth [full]: thoroughly execute qaScenarios, edge/negative cases, and regression checks across impacted modules."
       : "QA depth [standard]: verify original request end-to-end plus key edge cases and targeted regression checks.";
-  const priorDefectsList = (opts?.priorDefects || [])
+  const priorDefectsList = priorDefects
     .map(
       (d) =>
         `- [${d.severity}] ${d.id} (${d.area}): actual=${d.actual} | expected=${d.expected} | repro=${d.reproSteps}`
     )
     .join("\n");
+  const priorFailedTestsList =
+    isRetest && priorDefects.length === 0 && state.qaReport?.stale
+      ? (Array.isArray(state.qaReport.testsRun) ? state.qaReport.testsRun : [])
+          .filter((t) => !t.passed)
+          .map((t) => `- [FAILED TEST] ${t.name}${t.command ? ` (${t.command})` : ""}: ${t.details}`)
+          .join("\n")
+      : "";
   const changedSincePrev = (opts?.recentlyChangedFiles || []).join(", ");
   const prompt = [
     ctx.languageRuleBlock(),
+    "Follow the qa-tester skill.",
     isRetest
       ? `Act as an independent QA / Test Engineer performing delta re-test round ${roundNum} (read-only on source code).`
       : `Act as an independent QA / Test Engineer (read-only on source code).`,
@@ -186,6 +330,7 @@ export async function runQaTesterStage(
     goalsList ? `Spec goals:\n${goalsList}` : "",
     scenariosList ? `QA scenarios from spec:\n${scenariosList}` : "",
     isRetest && priorDefectsList ? `Prior blocking QA defects to re-verify:\n${priorDefectsList}` : "",
+    isRetest && priorFailedTestsList ? `Prior failing QA tests to re-verify:\n${priorFailedTestsList}` : "",
     isRetest && changedSincePrev ? `Files modified since previous QA run: ${changedSincePrev}` : "",
     `Touched files: ${state.touchedFiles.join(", ")}`,
     `Machine verification evidence: ${evSummary}`,
@@ -344,6 +489,24 @@ export async function runQaTesterStage(
       `[${d.severity}] ${d.area}: ${d.actual}${d.expected ? ` (expected: ${d.expected})` : ""}`
     );
   }
+  if (blockingDefects.length === 0 && hasUnresolvedQaFailure(qaReport)) {
+    const failedTests = testsRun.filter((t) => !t.passed);
+    if (failedTests.length > 0) {
+      for (const ft of failedTests) {
+        ctx.recordAgentError(
+          state,
+          qaId,
+          `[FAILED TEST] ${ft.name}${ft.command ? ` (${ft.command})` : ""}: ${ft.details || "failed"}`
+        );
+      }
+    } else {
+      ctx.recordAgentError(
+        state,
+        qaId,
+        `[QA FAIL] ${qaReport.summary || "QA tester reported FAIL."}`
+      );
+    }
+  }
   const passedCount = testsRun.filter((t) => t.passed).length;
   const summaryLabel =
     blockingDefects.length > 0
@@ -352,7 +515,7 @@ export async function runQaTesterStage(
           `${blockingDefects.length} lỗi cần sửa`,
           `要修正 ${blockingDefects.length} 件`
         )
-      : qaReport.verdict === "FAIL"
+      : hasUnresolvedQaFailure(qaReport)
       ? ctx.escCopy(
           `QA failed (${passedCount}/${testsRun.length} test(s))`,
           `Chưa đạt (${passedCount}/${testsRun.length} test)`,
@@ -387,6 +550,7 @@ export async function runReviewStage(
     : "";
   let reviewerConvId: string | undefined;
   let qaDefectStagnated = false;
+  let lastChangedFiles: string[] = [...state.touchedFiles];
   for (let round = state.reviewRound + 1; round <= state.maxReviewRounds; round++) {
     if (ctx.isStopped(state.runId)) return false;
     state.reviewRound = round;
@@ -556,9 +720,10 @@ export async function runReviewStage(
       }
       if (newlyDismissed.length > 0) {
         state.qaReport.dismissedDefectIds = Array.from(dismissedSet);
+        const overrideSuffix = getDismissedOverrideNote(state.qaReport);
         ctx.appendLedger(
           state.runId,
-          `Review round ${round} dismissed major QA defect(s) with workspace evidence: ${newlyDismissed.join(", ")}.`
+          `Review round ${round} dismissed major QA defect(s) with workspace evidence: ${newlyDismissed.join(", ")}.${overrideSuffix}`
         );
         try {
           const qaMdPath = path.join(ctx.getRunDir(state.runId), "qa-report.md");
@@ -569,8 +734,9 @@ export async function runReviewStage(
         ctx.saveState(state);
       }
     }
-    const unresolvedQaBlocking = getUnresolvedBlockingQaDefects(state.qaReport);
-    const qaFailedGate = unresolvedQaBlocking.length > 0;
+    let unresolvedQaBlocking = getUnresolvedBlockingQaDefects(state.qaReport);
+    let qaFailedGate = hasUnresolvedQaFailure(state.qaReport);
+    let qaFailureLines = buildQaFailureLines(state.qaReport);
 
     // If reviewer has 0 blocking code findings and verifies failing ACs are purely brittle regex false-positives
     // with real existing file + evidence, mark those equivalent ACs passed so review doesn't loop forever.
@@ -643,28 +809,57 @@ export async function runReviewStage(
         mustReqIds.has(e.requirementId)
     );
 
-    if (blocking.length === 0 && !machineFailed && !qaFailedGate) {
-      ctx.finishAgent(
-        state,
-        revId,
-        "completed",
-        rev.usage.totalTokens,
-        ctx.escCopy("No critical issues", "Không có vấn đề", "問題なし")
-      );
-      ctx.appendLedger(state.runId, `Review converged at round ${round} (0 blocker/major, machine checks passed, 0 blocking QA defects).`);
-      return true;
-    }
-
-    if (blocking.length === 0 && !mustMachineFailed && !qaFailedGate && state.flowTier === "small") {
-      ctx.finishAgent(
-        state,
-        revId,
-        "completed",
-        rev.usage.totalTokens,
-        ctx.escCopy("No critical issues", "Không có vấn đề", "問題なし")
-      );
-      ctx.appendLedger(state.runId, `Small-tier review converged at round ${round} with 0 blocking issues (non-must check warning logged).`);
-      return true;
+    const canConvergeStandard = blocking.length === 0 && !machineFailed && !qaFailedGate;
+    const canConvergeSmall =
+      blocking.length === 0 && !mustMachineFailed && !qaFailedGate && state.flowTier === "small";
+    if (canConvergeStandard || canConvergeSmall) {
+      let staleConvergenceNote = "";
+      if (state.qaReport?.stale) {
+        const qaStrategy = resolveQaStrategy(state);
+        const effectiveMaxQaRounds = qaStrategy.maxQaRounds;
+        if (qaStrategy.mode !== "skip" && (state.qaRoundsCompleted ?? 0) < effectiveMaxQaRounds) {
+          const { roundNum: nextQaRound } = resolveNextQaRoundAndId(state);
+          const retestOk = await runQaTesterStage(ctx, state, workerModel, reviewerModel, {
+            retestRound: nextQaRound,
+            reviewRound: round,
+            maxQaRounds: effectiveMaxQaRounds,
+            recentlyChangedFiles: lastChangedFiles,
+            priorDefects: unresolvedQaBlocking,
+          });
+          if (!retestOk) return false;
+          if (ctx.isStopped(state.runId)) return false;
+          unresolvedQaBlocking = getUnresolvedBlockingQaDefects(state.qaReport);
+          qaFailedGate = hasUnresolvedQaFailure(state.qaReport);
+          qaFailureLines = buildQaFailureLines(state.qaReport);
+          if (!qaFailedGate && state.qaReport?.stale) {
+            staleConvergenceNote = " [STALE - QA re-test did not complete]";
+          }
+        } else {
+          staleConvergenceNote = " [STALE - max QA rounds reached]";
+        }
+      }
+      if (!qaFailedGate) {
+        const dismissedOverrideNote = getDismissedOverrideNote(state.qaReport);
+        ctx.finishAgent(
+          state,
+          revId,
+          "completed",
+          rev.usage.totalTokens,
+          ctx.escCopy("No critical issues", "Không có vấn đề", "問題なし")
+        );
+        if (canConvergeStandard) {
+          ctx.appendLedger(
+            state.runId,
+            `Review converged at round ${round} (0 blocker/major, machine checks passed, 0 blocking QA defects).${dismissedOverrideNote}${staleConvergenceNote}`
+          );
+        } else {
+          ctx.appendLedger(
+            state.runId,
+            `Small-tier review converged at round ${round} with 0 blocking issues (non-must check warning logged).${dismissedOverrideNote}${staleConvergenceNote}`
+          );
+        }
+        return true;
+      }
     }
 
     if (round >= state.maxReviewRounds) {
@@ -674,11 +869,8 @@ export async function runReviewStage(
           (e) =>
             `- [${e.acId}] (exit=${e.exitCode ?? 1}): ${(e.outputSummary || "").trim().slice(-200)}`
         );
-      const qaDefectLines = unresolvedQaBlocking.map(
-        (d) => `- [QA ${d.severity}] ${d.id} (${d.area}): ${d.actual}${d.expected ? ` (expected: ${d.expected})` : ""}`
-      );
       const revNode = state.agents?.find((a) => a.id === revId);
-      if (blocking.length === 0 && qaDefectLines.length === 0 && failedAcLines.length > 0) {
+      if (blocking.length === 0 && qaFailureLines.length === 0 && failedAcLines.length > 0) {
         for (const line of failedAcLines) {
           ctx.recordAgentError(state, revId, line.replace(/^- /, ""));
         }
@@ -700,10 +892,10 @@ export async function runReviewStage(
         for (const bf of blocking) {
           ctx.recordAgentError(state, revId, `[${bf.severity}] ${bf.file || ""}: ${bf.message}`);
         }
-        for (const qd of qaDefectLines) {
+        for (const qd of qaFailureLines) {
           ctx.recordAgentError(state, revId, qd.replace(/^- /, ""));
         }
-        const totalIssues = blocking.length + qaDefectLines.length;
+        const totalIssues = blocking.length + qaFailureLines.length;
         ctx.finishAgent(
           state,
           revId,
@@ -719,8 +911,8 @@ export async function runReviewStage(
       );
       const escalationParts = [
         ...blocking.map((b) => `- [${b.severity}] ${b.file || ""}: ${b.message}`),
-        ...qaDefectLines,
-        ...(blocking.length === 0 && qaDefectLines.length === 0 ? failedAcLines : []),
+        ...qaFailureLines,
+        ...(blocking.length === 0 && qaFailureLines.length === 0 ? failedAcLines : []),
       ];
       const escalationMessage =
         escalationParts.length > 0
@@ -751,7 +943,7 @@ export async function runReviewStage(
     );
     const allowWorkspaceFiles = fixPerms.workspaceEdit;
     if (!allowWorkspaceFiles && state.touchedFiles.length === 0) {
-      const scopeIssueCount = blocking.length + unresolvedQaBlocking.length;
+      const scopeIssueCount = blocking.length + qaFailureLines.length;
       ctx.finishAgent(
         state,
         revId,
@@ -767,12 +959,9 @@ export async function runReviewStage(
       const failedAcLinesScope = state.evidence
         .filter((e) => !e.passed)
         .map((e) => `- [${e.acId}] (exit=${e.exitCode ?? 1}): ${(e.outputSummary || "").trim().slice(-200)}`);
-      const qaDefectLinesScope = unresolvedQaBlocking.map(
-        (d) => `- [QA ${d.severity}] ${d.id} (${d.area}): ${d.actual}${d.expected ? ` (expected: ${d.expected})` : ""}`
-      );
       const scopeMessageParts = [
         ...blocking.map((b) => `- [${b.severity}] ${b.file || ""}: ${b.message}`),
-        ...qaDefectLinesScope,
+        ...qaFailureLines,
       ];
       state.escalations.push({
         id: `esc-rev-scope-${Date.now()}`,
@@ -797,7 +986,7 @@ export async function runReviewStage(
     }
 
     const failedAcCount = state.evidence.filter((e) => !e.passed).length;
-    const totalBlockingCount = blocking.length + unresolvedQaBlocking.length;
+    const totalBlockingCount = blocking.length + qaFailureLines.length;
     const revFixSummary =
       totalBlockingCount > 0
         ? ctx.escCopy(`${totalBlockingCount} issue(s) to fix`, `${totalBlockingCount} điểm cần sửa`, `要修正 ${totalBlockingCount} 件`)
@@ -828,7 +1017,7 @@ export async function runReviewStage(
           "Fix ONLY these blocking findings and failing checks:",
           "NEVER edit or create files under .agy-run/ or .git/ (HARNESS_GUARD strictly blocks all control-plane writes). Fix every real code/logic defect and genuine missing requirement in workspace source files, then return status='DONE' (NOT 'BLOCKED') even if an old regex/encoding check in spec.json still fails in your shell; note any brittle/false-positive spec.json checks in 'risks' so the Orchestrator UTF-8 runner and next Code Review round can verify and resolve them without rolling back your fixes.",
           ...blocking.map((b) => `- [${b.severity}] ${b.file || ""}:${b.line || ""} ${b.message} -> ${b.fix}`),
-          ...unresolvedQaBlocking.map((d) => `- [QA ${d.severity}] ${d.id} (${d.area}): actual=${d.actual} | expected=${d.expected} | repro=${d.reproSteps}${d.suggestedFix ? ` -> ${d.suggestedFix}` : ""}`),
+          ...qaFailureLines,
           ...state.evidence.filter((e) => !e.passed).map((e) => `- [FAILED ${e.acId}] ${e.outputSummary.slice(-300)}`),
         ].join("\n"),
       },
@@ -849,6 +1038,8 @@ export async function runReviewStage(
     if (!fixed) return false;
     if (fixTask.changedFiles.length > 0) {
       state.touchedFiles = Array.from(new Set([...state.touchedFiles, ...fixTask.changedFiles]));
+      lastChangedFiles = fixTask.changedFiles;
+      qaDefectStagnated = false;
       if (state.qaReport) {
         state.qaReport.stale = true;
       }
@@ -858,25 +1049,21 @@ export async function runReviewStage(
     if (ctx.isStopped(state.runId)) return false;
 
     const qaStrategy = resolveQaStrategy(state);
-    const effectiveMaxQaRounds =
-      unresolvedQaBlocking.length > 0
-        ? Math.max(qaStrategy.maxQaRounds, 2)
-        : qaStrategy.maxQaRounds;
+    const effectiveMaxQaRounds = qaFailedGate
+      ? Math.max(qaStrategy.maxQaRounds, 2)
+      : qaStrategy.maxQaRounds;
     if (
       state.qaReport?.stale &&
       (state.qaRoundsCompleted ?? 0) < effectiveMaxQaRounds
     ) {
-      if (qaDefectStagnated) {
+      if (qaDefectStagnated && fixTask.changedFiles.length === 0) {
         ctx.appendLedger(
           state.runId,
-          `Skipped delta QA re-test after fix-r${round}: identical QA defects repeated across consecutive QA runs.`
+          `Skipped delta QA re-test after ${fixTask.task.id}: identical QA defects repeated and fixer made no file changes.`
         );
       } else {
-        const preRetestSig = unresolvedQaBlocking
-          .map((d) => `${d.id}:${d.area}:${d.actual}`)
-          .sort()
-          .join("|");
-        const retestRound = (state.qaReport?.round ?? (state.qaRoundsCompleted ?? 1)) + 1;
+        const preRetestSig = buildQaFailureSignature(state.qaReport);
+        const { roundNum: retestRound } = resolveNextQaRoundAndId(state);
         const retestOk = await runQaTesterStage(ctx, state, workerModel, reviewerModel, {
           retestRound,
           reviewRound: round,
@@ -886,10 +1073,7 @@ export async function runReviewStage(
         });
         if (!retestOk) return false;
         if (ctx.isStopped(state.runId)) return false;
-        const postRetestSig = getUnresolvedBlockingQaDefects(state.qaReport)
-          .map((d) => `${d.id}:${d.area}:${d.actual}`)
-          .sort()
-          .join("|");
+        const postRetestSig = buildQaFailureSignature(state.qaReport);
         qaDefectStagnated = Boolean(
           preRetestSig && postRetestSig && preRetestSig === postRetestSig
         );
@@ -902,7 +1086,7 @@ export async function runReviewStage(
         (e.how === "command" || e.how === "static") &&
         mustReqIds.has(e.requirementId)
     );
-    const stillQaBlocking = getUnresolvedBlockingQaDefects(state.qaReport).length > 0;
+    const stillQaBlocking = hasUnresolvedQaFailure(state.qaReport);
     if (
       blocking.length === 0 &&
       fixTask.changedFiles.length === 0 &&
@@ -1007,8 +1191,13 @@ export async function runFinalAcceptanceStage(
     : null;
   const isReadOnlyAudit =
     state.triage?.category === "qa_or_audit" && !state.triage.shouldModifySourceCode;
+  const hasQaRiskOrFailure =
+    hasUnresolvedQaFailure(state.qaReport) ||
+    state.qaReport?.unverifiedExecution === true ||
+    state.qaReport?.stale === true;
   if (
     !state.triage?.autoEscalated &&
+    !hasQaRiskOrFailure &&
     (state.flowTier === "small" || effectiveComplexity?.skipFinalAcceptor || isReadOnlyAudit) &&
     (state.touchedFiles.length > 0 || isReadOnlyAudit) &&
     !state.evidence.some((e) => !e.passed)

@@ -492,6 +492,11 @@
   background: rgba(128, 128, 128, 0.05);
 }
 
+.h-report-qa-item .h-report-sub {
+  flex-basis: 100%;
+  width: 100%;
+}
+
 .h-report-qa-name {
   font-size: 11.5px;
   color: var(--vscode-foreground, #e4e4e7);

@@ -688,4 +688,76 @@ describe("Harness inline chat integration & live events (ui)", () => {
     assert.doesNotMatch(reportHtml, /style="/);
     assert.doesNotMatch(reportHtml, /[—―–]/);
   });
+
+  it("renders partial qaReport safely when arrays are missing, shows round and suggestedFix, and keeps QA details full-width", async () => {
+    const { buildReportViewHtml } = await loadBundledModule("webview/harness/templates.ts");
+    const cssSrc = readSourceBundle("webview/styles/11-team-console-report.css");
+    assert.match(
+      cssSrc,
+      /\.h-report-qa-item\s+\.h-report-sub\s*\{[^}]*flex-basis:\s*100%;[^}]*width:\s*100%;/
+    );
+
+    const partialRun = {
+      runId: "run-qa-partial",
+      workspaceRoot: "/ws",
+      originalRequest: "Audit legacy state",
+      flowTier: "medium",
+      stage: "COMPLETED",
+      milestones: [],
+      tasks: [],
+      agents: [],
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      specRound: 1,
+      evidence: [],
+      escalations: [],
+      touchedFiles: [],
+      usage: { inputTokens: 1, outputTokens: 1, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 2 },
+      createdAt: "2026-12-31T00:00:00Z",
+      updatedAt: "2026-12-31T00:01:00Z",
+      qaReport: {
+        verdict: "PASS",
+        summary: "Legacy report without arrays",
+        executedAt: "2026-12-31T00:00:30Z",
+      },
+    };
+
+    const partialHtml = buildReportViewHtml(partialRun, "vi", false);
+    assert.match(partialHtml, /QA · Kiểm thử \(0\/0\)/);
+    assert.match(partialHtml, /Legacy report without arrays/);
+    assert.doesNotMatch(partialHtml, /style="/);
+    assert.doesNotMatch(partialHtml, /[—―–]/);
+
+    const richRun = {
+      ...partialRun,
+      qaReport: {
+        verdict: "FAIL",
+        round: 2,
+        summary: "Retest found one remaining defect",
+        testsRun: [
+          { name: "empty payload", command: "node --test", passed: false, details: "exit 1" },
+        ],
+        defects: [
+          {
+            id: "QA-2",
+            severity: "major",
+            area: "src/parser.ts",
+            reproSteps: "Pass null",
+            expected: "Returns fallback",
+            actual: "Throws TypeError",
+            suggestedFix: "Guard null input before trim()",
+          },
+        ],
+        edgeCasesChecked: [],
+        executedAt: "2026-12-31T00:00:45Z",
+      },
+    };
+
+    const richHtml = buildReportViewHtml(richRun, "vi", false);
+    assert.match(richHtml, /QA · Kiểm thử \(0\/1\)/);
+    assert.match(richHtml, /Vòng 2/);
+    assert.match(richHtml, /Đề xuất sửa: Guard null input before trim\(\)/);
+    assert.doesNotMatch(richHtml, /style="/);
+    assert.doesNotMatch(richHtml, /[—―–]/);
+  });
 });

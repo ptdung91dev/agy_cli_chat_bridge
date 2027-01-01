@@ -624,7 +624,23 @@ export function buildInspectorHtml(opts: InspectorTemplateOptions): string {
 }
 
 export function buildReportViewHtml(run: RunState, locale: UiLocale, running: boolean): string {
-  const rep = buildRunReportSummary(run, locale);
+  const safeRun: RunState = run.qaReport
+    ? {
+        ...run,
+        qaReport: {
+          ...run.qaReport,
+          testsRun: Array.isArray(run.qaReport.testsRun) ? run.qaReport.testsRun : [],
+          edgeCasesChecked: Array.isArray(run.qaReport.edgeCasesChecked)
+            ? run.qaReport.edgeCasesChecked
+            : [],
+          defects: Array.isArray(run.qaReport.defects) ? run.qaReport.defects : [],
+          dismissedDefectIds: Array.isArray(run.qaReport.dismissedDefectIds)
+            ? run.qaReport.dismissedDefectIds
+            : undefined,
+        },
+      }
+    : run;
+  const rep = buildRunReportSummary(safeRun, locale);
   const durLabel = formatElapsedDuration(computeRunElapsedMs(run, running));
   const copyLabel = locale === "ja" ? "コピー" : "Copy";
   const openFileBtnLabel = locale === "vi" ? "Mở file" : locale === "ja" ? "開く" : "Open file";
@@ -759,8 +775,13 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
           run.qaReport
             ? (() => {
                 const qa = run.qaReport;
-                const qaPassed = qa.testsRun.filter((tr) => tr.passed).length;
-                const dismissedIds = new Set(qa.dismissedDefectIds || []);
+                const testsRun = Array.isArray(qa.testsRun) ? qa.testsRun : [];
+                const edgeCasesChecked = Array.isArray(qa.edgeCasesChecked) ? qa.edgeCasesChecked : [];
+                const defects = Array.isArray(qa.defects) ? qa.defects : [];
+                const qaPassed = testsRun.filter((tr) => tr.passed).length;
+                const dismissedIds = new Set(
+                  Array.isArray(qa.dismissedDefectIds) ? qa.dismissedDefectIds : []
+                );
                 const unverifiedLbl =
                   locale === "vi"
                     ? "Chưa xác thực thực thi"
@@ -781,11 +802,22 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
                   locale === "vi" ? "Bài test" : locale === "ja" ? "テスト" : "Tests";
                 const defectsLbl =
                   locale === "vi" ? "Lỗi phát hiện" : locale === "ja" ? "検出不具合" : "Defects";
+                const fixLbl =
+                  locale === "vi" ? "Đề xuất sửa" : locale === "ja" ? "修正案" : "Suggested fix";
+                const roundLbl =
+                  typeof qa.round === "number" && qa.round > 0
+                    ? locale === "vi"
+                      ? `Vòng ${qa.round}`
+                      : locale === "ja"
+                      ? `ラウンド ${qa.round}`
+                      : `Round ${qa.round}`
+                    : "";
                 return `<section class="h-report-sec h-report-qa-sec">
                   <div class="h-report-sec-head">
-                    <span class="h-report-sec-title">${escapeHtml(`${secQa} (${qaPassed}/${qa.testsRun.length})`)}</span>
+                    <span class="h-report-sec-title">${escapeHtml(`${secQa} (${qaPassed}/${testsRun.length})`)}</span>
                     <div class="h-report-qa-badges">
                       <span class="h-report-qa-pill ${qa.verdict === "PASS" ? "is-pass" : "is-fail"}">${escapeHtml(qa.verdict)}</span>
+                      ${roundLbl ? `<span class="h-report-qa-flag is-muted">${escapeHtml(roundLbl)}</span>` : ""}
                       ${qa.stale ? `<span class="h-report-qa-flag is-warn">${escapeHtml(staleLbl)}</span>` : ""}
                       ${qa.unverifiedExecution ? `<span class="h-report-qa-flag is-warn">${escapeHtml(unverifiedLbl)}</span>` : ""}
                       ${qa.markdownPath ? `<button type="button" class="h-insp-btn" data-h-open-file="qa-report.md" data-h-run-id="${escapeHtml(run.runId)}">qa-report.md</button>` : ""}
@@ -793,10 +825,10 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
                   </div>
                   ${qa.summary ? `<div class="h-report-text">${escapeHtml(qa.summary)}</div>` : ""}
                   ${
-                    qa.testsRun.length > 0
+                    testsRun.length > 0
                       ? `<div class="h-report-qa-group">
                           <div class="h-report-qa-sub">${escapeHtml(testsLbl)}</div>
-                          <div class="h-report-qa-list">${qa.testsRun
+                          <div class="h-report-qa-list">${testsRun
                             .map(
                               (tr) => `<div class="h-report-qa-item">
                                 <span class="h-ev-pill ${tr.passed ? "is-pass" : "is-fail"}">${tr.passed ? "PASS" : "FAIL"}</span>
@@ -809,20 +841,20 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
                       : ""
                   }
                   ${
-                    qa.edgeCasesChecked.length > 0
+                    edgeCasesChecked.length > 0
                       ? `<div class="h-report-qa-group">
-                          <div class="h-report-qa-sub">${escapeHtml(`${edgeLbl} (${qa.edgeCasesChecked.length})`)}</div>
-                          <div class="h-report-files">${qa.edgeCasesChecked
+                          <div class="h-report-qa-sub">${escapeHtml(`${edgeLbl} (${edgeCasesChecked.length})`)}</div>
+                          <div class="h-report-files">${edgeCasesChecked
                             .map((ec) => `<span class="h-report-file">${escapeHtml(ec)}</span>`)
                             .join("")}</div>
                         </div>`
                       : ""
                   }
                   ${
-                    qa.defects.length > 0
+                    defects.length > 0
                       ? `<div class="h-report-qa-group">
-                          <div class="h-report-qa-sub">${escapeHtml(`${defectsLbl} (${qa.defects.length})`)}</div>
-                          <div class="h-report-tasks">${qa.defects
+                          <div class="h-report-qa-sub">${escapeHtml(`${defectsLbl} (${defects.length})`)}</div>
+                          <div class="h-report-tasks">${defects
                             .map((d) => {
                               const isDismissed = dismissedIds.has(d.id);
                               return `<div class="h-report-task h-report-qa-defect${isDismissed ? " is-dismissed" : ""}">
@@ -834,6 +866,7 @@ export function buildReportViewHtml(run: RunState, locale: UiLocale, running: bo
                                 ${d.actual ? `<div class="h-report-err">${escapeHtml(d.actual)}</div>` : ""}
                                 ${d.expected ? `<div class="h-report-sub">${escapeHtml(`Expected: ${d.expected}`)}</div>` : ""}
                                 ${d.reproSteps ? `<div class="h-report-sub">${escapeHtml(`Repro: ${d.reproSteps}`)}</div>` : ""}
+                                ${d.suggestedFix ? `<div class="h-report-sub">${escapeHtml(`${fixLbl}: ${d.suggestedFix}`)}</div>` : ""}
                               </div>`;
                             })
                             .join("")}</div>
